@@ -1,0 +1,847 @@
+import { type Family, fullName, type Graph, lifespan } from '../graph'
+import { CARD_W, type Point } from '../layout'
+import { CardAtlas } from './atlas'
+import { CARD_FS, CARD_VS, LINE_FS, LINE_VS } from './shaders'
+
+const STIFFNESS = 170
+const DAMPING = 2 * Math.sqrt(STIFFNESS) * 0.8
+const MIN_ZOOM = 0.12
+const MAX_ZOOM = 2
+const CARD_FLOATS = 13
+const LINE_FLOATS = 6
+const TEXT_ZOOM = 0.3
+const DRAWS_PER_FRAME = 12
+const FLIGHT_MS = 1100
+const MINIMAP_W = 220
+const MINIMAP_MAX_H = 150
+const MINIMAP_MIN_H = 64
+const HINT_GLYPH = { up: '↑', down: '↓', left: '←', right: '→' } as const
+
+export type Direction = keyof typeof HINT_GLYPH
+
+interface Spring {
+  v: number
+  vel: number
+  to: number
+}
+
+const spring = (v: number): Spring => ({ v, vel: 0, to: v })
+
+function step(s: Spring, dt: number) {
+  const a = STIFFNESS * (s.to - s.v) - DAMPING * s.vel
+  s.vel += a * dt
+  s.v += s.vel * dt
+  if (Math.abs(s.to - s.v) < 0.05 && Math.abs(s.vel) < 0.05) {
+    s.v = s.to
+    s.vel = 0
+    return false
+  }
+  return true
+}
+
+function fade(current: number, target: number, dt: number) {
+  const next = current + (target - current) * Math.min(1, dt * 9)
+  return Math.abs(target - next) < 0.01 ? target : next
+}
+
+function tiltFor(handle: string) {
+  let h = 0
+  for (let i = 0; i < handle.length; i++) h = (h * 31 + handle.charCodeAt(i)) | 0
+  return (((h >>> 0) % 1000) / 1000 - 0.5) * 0.024
+}
+
+interface Node {
+  handle: string
+  x: Spring
+  y: Spring
+  scale: Spring
+  op: number
+  opTo: number
+  h: number
+  tilt: number
+  button: HTMLButtonElement
+}
+
+export interface TreeViewOptions {
+  onSelect: (handle: string) => void
+  onHover?: (handle: string) => void
+}
+
+export class TreeView {
+  private root: HTMLElement
+  private canvas: HTMLCanvasElement
+  private a11y: HTMLDivElement
+  private gl: WebGL2RenderingContext
+  private atlas: CardAtlas
+  private cardProg: WebGLProgram
+  private lineProg: WebGLProgram
+  private cardVao: WebGLVertexArrayObject
+  private lineVao: WebGLVertexArrayObject
+  private cardBuf: WebGLBuffer
+  private lineBuf: WebGLBuffer
+  private cardData = new Float32Array(CARD_FLOATS * 256)
+  private lineData = new Float32Array(LINE_FLOATS * 1024)
+  private nodes = new Map<string, Node>()
+  private fams: Family[] = []
+  private graph: Graph | null = null
+  private focus: string | null = null
+  private hover: string | null = null
+  private camX = spring(0)
+  private camY = spring(0)
+  private zoom = 1
+  private originX = 0
+  private originY = 0
+  private bounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 }
+  private minimap: HTMLCanvasElement
+  private mapH = MINIMAP_MAX_H
+  private hints = new Map<Direction, { handle: string; el: HTMLSpanElement }>()
+  private hintLayer: HTMLDivElement
+  private mapDrag = false
+  private flight: { t0: number; x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; zMid: number } | null = null
+  private frame = 0
+  private last = 0
+  private reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
+  private pointers = new Map<number, { x: number; y: number }>()
+  private pinch: { dist: number; zoom: number } | null = null
+  private dragged = false
+  private opts: TreeViewOptions
+  private resize = new ResizeObserver(() => this.kick())
+
+  constructor(root: HTMLElement, opts: TreeViewOptions) {
+    this.root = root
+    this.opts = opts
+    root.classList.add('tree')
+    this.canvas = document.createElement('canvas')
+    this.canvas.className = 'tree-canvas'
+    this.canvas.setAttribute('aria-hidden', 'true')
+    this.a11y = document.createElement('div')
+    this.a11y.className = 'visually-hidden'
+    this.a11y.setAttribute('role', 'group')
+    this.a11y.setAttribute('aria-label', 'Family tree')
+    this.minimap = document.createElement('canvas')
+    this.minimap.className = 'tree-minimap'
+    this.minimap.setAttribute('aria-hidden', 'true')
+    this.hintLayer = document.createElement('div')
+    this.hintLayer.className = 'tree-hints'
+    this.hintLayer.setAttribute('aria-hidden', 'true')
+    root.append(this.canvas, this.hintLayer, this.a11y, this.minimap)
+    const mapTo = (e: PointerEvent) => {
+      const r = this.minimap.getBoundingClientRect()
+      const m = this.mapTransform()
+      const wx = (((e.clientX - r.left) * MINIMAP_W) / r.width - m.ox) / m.k
+      const wy = (((e.clientY - r.top) * this.mapH) / r.height - m.oy) / m.k
+      this.camX.to = -wx * this.zoom
+      this.camY.to = -wy * this.zoom
+      if (this.mapDrag) {
+        this.camX.v = this.camX.to
+        this.camY.v = this.camY.to
+      }
+      this.kick()
+    }
+    this.minimap.addEventListener('pointerdown', e => {
+      e.stopPropagation()
+      this.minimap.setPointerCapture(e.pointerId)
+      mapTo(e)
+      this.mapDrag = true
+    })
+    this.minimap.addEventListener('pointermove', e => {
+      e.stopPropagation()
+      if (this.mapDrag) mapTo(e)
+    })
+    const endDrag = (e: PointerEvent) => {
+      e.stopPropagation()
+      this.mapDrag = false
+    }
+    this.minimap.addEventListener('pointerup', endDrag)
+    this.minimap.addEventListener('pointercancel', endDrag)
+    this.minimap.addEventListener('click', e => e.stopPropagation())
+    this.minimap.addEventListener('dblclick', e => e.stopPropagation())
+    this.minimap.addEventListener('wheel', e => e.stopPropagation(), { passive: true })
+
+    const gl = this.canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true })
+    if (!gl) throw new Error('This browser does not support WebGL 2.')
+    this.gl = gl
+    this.atlas = new CardAtlas(gl)
+    this.atlas.onPhoto = () => this.kick()
+    this.cardProg = program(gl, CARD_VS, CARD_FS)
+    this.lineProg = program(gl, LINE_VS, LINE_FS)
+
+    const quad = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
+
+    this.cardBuf = gl.createBuffer()!
+    this.cardVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.cardVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cardBuf)
+    instanced(gl, 1, 4, CARD_FLOATS, 0)
+    instanced(gl, 2, 4, CARD_FLOATS, 4)
+    instanced(gl, 3, 4, CARD_FLOATS, 8)
+    instanced(gl, 4, 1, CARD_FLOATS, 12)
+
+    this.lineBuf = gl.createBuffer()!
+    this.lineVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.lineVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf)
+    instanced(gl, 1, 4, LINE_FLOATS, 0)
+    instanced(gl, 2, 2, LINE_FLOATS, 4)
+    gl.bindVertexArray(null)
+
+    root.addEventListener('pointerdown', this.onDown)
+    root.addEventListener('pointermove', this.onMove)
+    root.addEventListener('pointerup', this.onUp)
+    root.addEventListener('pointercancel', this.onUp)
+    root.addEventListener('pointerleave', this.onLeave)
+    root.addEventListener('click', this.onClick)
+    root.addEventListener('wheel', this.onWheel, { passive: false })
+    root.addEventListener('dblclick', () => this.recenter())
+    this.resize.observe(root)
+
+    const fonts = ['700 18px "Cormorant Garamond"', '13px "Source Serif 4"'].map(f => document.fonts.load(f))
+    void Promise.all(fonts).then(() => this.redrawCards())
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.frame)
+    this.resize.disconnect()
+    this.canvas.remove()
+    this.a11y.remove()
+    this.minimap.remove()
+    this.hintLayer.remove()
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+
+  setGraph(g: Graph, spots: Map<string, Point>) {
+    this.graph = g
+    this.atlas.graph = g
+    let dx = 0
+    let dy = 0
+    const anchor = this.focus ? this.nodes.get(this.focus) : undefined
+    const next = this.focus ? spots.get(this.focus) : undefined
+    if (anchor && next) {
+      dx = anchor.x.to - next.x
+      dy = anchor.y.to - next.y
+    }
+    for (const n of [...this.nodes.values()]) {
+      if (!spots.has(n.handle)) this.dropNode(n)
+    }
+    this.bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+    for (const [h, spot] of spots) {
+      const x = spot.x + dx
+      const y = spot.y + dy
+      let n = this.nodes.get(h)
+      if (!n) {
+        n = this.createNode(h, x, y)
+        n.scale = spring(0.92)
+      }
+      n.x.to = x
+      n.y.to = y
+      n.scale.to = 1
+      n.opTo = 1
+      this.bounds.minX = Math.min(this.bounds.minX, x - CARD_W / 2)
+      this.bounds.maxX = Math.max(this.bounds.maxX, x + CARD_W / 2)
+      this.bounds.minY = Math.min(this.bounds.minY, y - 60)
+      this.bounds.maxY = Math.max(this.bounds.maxY, y + 60)
+    }
+    const bw = Math.max(1, this.bounds.maxX - this.bounds.minX)
+    const bh = Math.max(1, this.bounds.maxY - this.bounds.minY)
+    this.mapH = Math.round(Math.min(MINIMAP_MAX_H, Math.max(MINIMAP_MIN_H, ((MINIMAP_W - 16) * bh) / bw + 16)))
+    this.minimap.style.aspectRatio = `${MINIMAP_W} / ${this.mapH}`
+    this.redrawCards()
+    this.collectFamilies()
+    if (this.focus) this.setFocus(this.focus, true)
+  }
+
+  setFocus(handle: string, force = false) {
+    if (!this.graph || (!force && handle === this.focus)) return
+    const first = this.focus === null
+    this.focus = handle
+    for (const n of this.nodes.values()) n.button.setAttribute('aria-current', n.handle === handle ? 'true' : 'false')
+    const n = this.nodes.get(handle)
+    if (n) {
+      this.originX = n.x.to
+      this.originY = n.y.to
+    }
+    if (first) this.zoom = this.fitZoom()
+    this.aimCamera()
+    if (first) {
+      this.camX.v = this.camX.to
+      this.camY.v = this.camY.to
+    }
+    this.kick()
+  }
+
+  recenter() {
+    this.zoom = this.fitZoom()
+    this.aimCamera()
+    this.kick()
+  }
+
+  setHints(next: Partial<Record<Direction, string>>) {
+    for (const dir of Object.keys(HINT_GLYPH) as Direction[]) {
+      const handle = next[dir]
+      const cur = this.hints.get(dir)
+      if (!handle) {
+        cur?.el.remove()
+        this.hints.delete(dir)
+      } else if (cur) {
+        cur.handle = handle
+      } else {
+        const el = document.createElement('span')
+        el.className = `tree-hint tree-hint-${dir}`
+        el.textContent = HINT_GLYPH[dir]
+        this.hintLayer.append(el)
+        this.hints.set(dir, { handle, el })
+      }
+    }
+    this.kick()
+  }
+
+  zoomBy(factor: number) {
+    const r = this.root.getBoundingClientRect()
+    this.setZoom(this.zoom * factor, r.left + r.width / 2, r.top + r.height * 0.46)
+  }
+
+  focusCard(handle: string) {
+    this.nodes.get(handle)?.button.focus({ preventScroll: true })
+  }
+
+  private fitZoom() {
+    return Math.min(1, Math.max(0.45, this.root.clientWidth / 1000))
+  }
+
+  private aimCamera() {
+    const cx = -this.camX.v / this.zoom
+    const cy = -this.camY.v / this.zoom
+    const dist = Math.hypot(this.originX - cx, this.originY - cy)
+    const w = this.root.clientWidth
+    if (!this.reduced.matches && dist * this.zoom > w * 1.2) {
+      const zMid = Math.max(MIN_ZOOM, Math.min(this.zoom, (w * 0.7) / dist))
+      this.flight = { t0: performance.now(), x0: cx, y0: cy, z0: this.zoom, x1: this.originX, y1: this.originY, z1: this.zoom, zMid }
+      return
+    }
+    this.flight = null
+    this.camX.to = -this.originX * this.zoom
+    this.camY.to = -this.originY * this.zoom
+  }
+
+  private fly(now: number) {
+    const f = this.flight!
+    const t = Math.min(1, (now - f.t0) / FLIGHT_MS)
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+    const base = Math.log(f.z0) + (Math.log(f.z1) - Math.log(f.z0)) * e
+    const dip = Math.min(0, Math.log(f.zMid) - (Math.log(f.z0) + Math.log(f.z1)) / 2)
+    this.zoom = Math.exp(base + dip * Math.sin(Math.PI * e))
+    const x = f.x0 + (f.x1 - f.x0) * e
+    const y = f.y0 + (f.y1 - f.y0) * e
+    this.camX.v = this.camX.to = -x * this.zoom
+    this.camY.v = this.camY.to = -y * this.zoom
+    this.camX.vel = this.camY.vel = 0
+    if (t >= 1) this.flight = null
+    return t < 1
+  }
+
+  private redrawCards() {
+    this.atlas.reset()
+    for (const n of this.nodes.values()) n.h = this.atlas.height(n.handle)
+    this.kick()
+  }
+
+  private createNode(h: string, x: number, y: number): Node {
+    const p = this.graph!.people.get(h)!
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = [fullName(p), lifespan(p)].filter(Boolean).join(', ')
+    button.addEventListener('click', () => this.opts.onSelect(h))
+    button.addEventListener('focus', () => {
+      this.setHover(h)
+      this.opts.onHover?.(h)
+    })
+    button.addEventListener('blur', () => this.setHover(null))
+    this.a11y.append(button)
+    const n: Node = {
+      handle: h,
+      x: spring(x),
+      y: spring(y),
+      scale: spring(1),
+      op: 0,
+      opTo: 1,
+      h: this.atlas.height(h),
+      tilt: tiltFor(h),
+      button,
+    }
+    this.nodes.set(h, n)
+    return n
+  }
+
+  private dropNode(n: Node) {
+    n.button.remove()
+    this.atlas.forget(n.handle)
+    this.nodes.delete(n.handle)
+  }
+
+  private collectFamilies() {
+    const g = this.graph!
+    const seen = new Set<string>()
+    this.fams = []
+    for (const n of this.nodes.values()) {
+      const p = g.people.get(n.handle)
+      if (!p) continue
+      for (const fh of [...p.families, ...p.parentFamilies]) {
+        if (seen.has(fh)) continue
+        seen.add(fh)
+        const f = g.families.get(fh)
+        if (f) this.fams.push(f)
+      }
+    }
+  }
+
+  private kick() {
+    if (this.frame) return
+    this.last = performance.now()
+    this.frame = requestAnimationFrame(this.tick)
+  }
+
+  private tick = (now: number) => {
+    this.frame = 0
+    const dt = Math.min(1 / 30, (now - this.last) / 1000)
+    this.last = now
+    const snap = this.reduced.matches
+    let moving = false
+    for (const n of [...this.nodes.values()]) {
+      if (snap) {
+        n.x.v = n.x.to
+        n.y.v = n.y.to
+        n.scale.v = n.scale.to
+        n.op = n.opTo
+      } else {
+        moving = step(n.x, dt) || moving
+        moving = step(n.y, dt) || moving
+        moving = step(n.scale, dt) || moving
+        const op = fade(n.op, n.opTo, dt)
+        if (op !== n.op) moving = true
+        n.op = op
+      }
+      if (n.opTo === 0 && n.op === 0) this.dropNode(n)
+    }
+    if (this.flight) {
+      moving = this.fly(now) || moving
+    } else if (snap) {
+      this.camX.v = this.camX.to
+      this.camY.v = this.camY.to
+    } else {
+      moving = step(this.camX, dt) || moving
+      moving = step(this.camY, dt) || moving
+    }
+    if (this.render()) moving = true
+    if (moving) this.kick()
+    else this.collectFamilies()
+  }
+
+  private offset() {
+    return { x: this.root.clientWidth / 2 + this.camX.v, y: this.root.clientHeight * 0.46 + this.camY.v }
+  }
+
+  private rank(n: Node) {
+    if (n.handle === this.focus) return 3
+    if (n.handle === this.hover) return 2
+    return n.opTo === 1 ? 1 : 0
+  }
+
+  /** Returns true when another frame is needed (atlas was full). */
+  private render() {
+    const gl = this.gl
+    const dpr = Math.min(devicePixelRatio || 1, 3)
+    const w = this.root.clientWidth
+    const h = this.root.clientHeight
+    const pw = Math.round(w * dpr)
+    const ph = Math.round(h * dpr)
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw
+      this.canvas.height = ph
+    }
+    const off = this.offset()
+    const visible = (n: Node) => {
+      const sx = off.x + n.x.v * this.zoom
+      const sy = off.y + n.y.v * this.zoom
+      const rx = (CARD_W / 2 + 40) * this.zoom
+      const ry = (n.h / 2 + 40) * this.zoom
+      return sx + rx > 0 && sx - rx < w && sy + ry > 0 && sy - ry < h
+    }
+
+    const order = [...this.nodes.values()].filter(n => n.op > 0.001 && visible(n))
+    order.sort((a, b) => this.rank(a) - this.rank(b))
+    if (this.cardData.length < order.length * CARD_FLOATS) this.cardData = new Float32Array(order.length * CARD_FLOATS * 2)
+    const cards = this.cardData
+    let count = 0
+    let again = false
+    let budget = DRAWS_PER_FRAME
+    for (const n of order) {
+      let slot = this.zoom < TEXT_ZOOM ? undefined : this.atlas.get(n.handle)
+      if (!slot && this.zoom >= TEXT_ZOOM) {
+        if (budget > 0) {
+          budget--
+          slot = this.atlas.draw(n.handle) ?? undefined
+          if (!slot && !again) this.atlas.reset()
+        }
+        if (!slot) again = true
+      }
+      slot ??= { layer: -1, u0: 0, v0: 0, u1: 0, v1: 0 }
+      const o = count * CARD_FLOATS
+      const isFocus = n.handle === this.focus
+      cards[o] = n.x.v
+      cards[o + 1] = n.y.v
+      cards[o + 2] = CARD_W
+      cards[o + 3] = n.h
+      cards[o + 4] = n.scale.v
+      cards[o + 5] = n.op
+      cards[o + 6] = isFocus ? 0 : n.tilt
+      cards[o + 7] = isFocus ? 1 : n.handle === this.hover ? 2 : 0
+      cards[o + 8] = slot.u0
+      cards[o + 9] = slot.v0
+      cards[o + 10] = slot.u1
+      cards[o + 11] = slot.v1
+      cards[o + 12] = slot.layer
+      count++
+    }
+
+    const lines = this.buildLines()
+
+    gl.viewport(0, 0, pw, ph)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
+    gl.useProgram(this.lineProg)
+    gl.uniform2f(gl.getUniformLocation(this.lineProg, 'uView'), w, h)
+    gl.uniform3f(gl.getUniformLocation(this.lineProg, 'uCam'), off.x, off.y, this.zoom)
+    gl.uniform1f(gl.getUniformLocation(this.lineProg, 'uDpr'), dpr)
+    gl.uniform1f(gl.getUniformLocation(this.lineProg, 'uZoom'), this.zoom)
+    gl.bindVertexArray(this.lineVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf)
+    gl.bufferData(gl.ARRAY_BUFFER, this.lineData.subarray(0, lines * LINE_FLOATS), gl.DYNAMIC_DRAW)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lines)
+
+    gl.useProgram(this.cardProg)
+    gl.uniform2f(gl.getUniformLocation(this.cardProg, 'uView'), w, h)
+    gl.uniform3f(gl.getUniformLocation(this.cardProg, 'uCam'), off.x, off.y, this.zoom)
+    gl.uniform1i(gl.getUniformLocation(this.cardProg, 'uAtlas'), 0)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlas.texture)
+    gl.bindVertexArray(this.cardVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cardBuf)
+    gl.bufferData(gl.ARRAY_BUFFER, cards.subarray(0, count * CARD_FLOATS), gl.DYNAMIC_DRAW)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+    gl.bindVertexArray(null)
+    this.drawMinimap()
+    this.placeHints(off, w, h)
+    return again
+  }
+
+  private placeHints(off: { x: number; y: number }, w: number, h: number) {
+    for (const [dir, { handle, el }] of this.hints) {
+      const n = this.nodes.get(handle)
+      if (!n || this.zoom < TEXT_ZOOM) {
+        el.hidden = true
+        continue
+      }
+      const hw = (CARD_W / 2) * n.scale.v * this.zoom
+      const hh = (n.h / 2) * n.scale.v * this.zoom
+      let x = off.x + n.x.v * this.zoom
+      let y = off.y + n.y.v * this.zoom
+      if (dir === 'up') y -= hh
+      else if (dir === 'down') y += hh
+      else if (dir === 'left') x -= hw
+      else x += hw
+      el.hidden = x < -20 || y < -20 || x > w + 20 || y > h + 20
+      el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`
+      el.style.opacity = String(n.op)
+    }
+  }
+
+  private mapTransform() {
+    const b = this.bounds
+    const bw = Math.max(1, b.maxX - b.minX)
+    const bh = Math.max(1, b.maxY - b.minY)
+    const k = Math.min((MINIMAP_W - 16) / bw, (this.mapH - 16) / bh)
+    return { k, ox: (MINIMAP_W - bw * k) / 2 - b.minX * k, oy: (this.mapH - bh * k) / 2 - b.minY * k }
+  }
+
+  private drawMinimap() {
+    const c = this.minimap
+    const dpr = Math.min(devicePixelRatio || 1, 3)
+    if (c.width !== MINIMAP_W * dpr || c.height !== this.mapH * dpr) {
+      c.width = MINIMAP_W * dpr
+      c.height = this.mapH * dpr
+    }
+    const ctx = c.getContext('2d')!
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, MINIMAP_W, this.mapH)
+    const m = this.mapTransform()
+    const cw = Math.max(1.5, CARD_W * m.k)
+    const ch = Math.max(1.5, 70 * m.k)
+    ctx.fillStyle = '#a8916c'
+    let focus: Node | undefined
+    for (const n of this.nodes.values()) {
+      if (n.opTo !== 1) continue
+      if (n.handle === this.focus) focus = n
+      ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
+    }
+    const off = this.offset()
+    const w = this.root.clientWidth
+    const h = this.root.clientHeight
+    const vx = m.ox + (-off.x / this.zoom) * m.k
+    const vy = m.oy + (-off.y / this.zoom) * m.k
+    ctx.strokeStyle = '#2f5d50'
+    ctx.lineWidth = 1.5
+    ctx.fillStyle = 'rgba(47, 93, 80, 0.08)'
+    ctx.fillRect(vx, vy, (w / this.zoom) * m.k, (h / this.zoom) * m.k)
+    ctx.strokeRect(vx, vy, (w / this.zoom) * m.k, (h / this.zoom) * m.k)
+    if (focus) {
+      ctx.fillStyle = '#2f5d50'
+      ctx.beginPath()
+      ctx.arc(m.ox + focus.x.v * m.k, m.oy + focus.y.v * m.k, 4, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+
+  private buildLines() {
+    let count = 0
+    const later: [number, number, number, number, number, boolean][] = []
+    const push = (ax: number, ay: number, bx: number, by: number, op: number, dashed: boolean, lit = false) => {
+      if (lit) {
+        later.push([ax, ay, bx, by, op, dashed])
+        return
+      }
+      emit(ax, ay, bx, by, op, dashed, false)
+    }
+    const emit = (ax: number, ay: number, bx: number, by: number, op: number, dashed: boolean, lit: boolean) => {
+      if (this.lineData.length < (count + 1) * LINE_FLOATS) {
+        const next = new Float32Array(this.lineData.length * 2)
+        next.set(this.lineData)
+        this.lineData = next
+      }
+      const o = count * LINE_FLOATS
+      const d = this.lineData
+      d[o] = ax
+      d[o + 1] = ay
+      d[o + 2] = bx
+      d[o + 3] = by
+      d[o + 4] = op
+      d[o + 5] = (dashed ? 1 : 0) + (lit ? 2 : 0)
+      count++
+    }
+    const polyline = (pts: number[], op: number, dashed: boolean, lit: boolean) => {
+      for (let i = 0; i + 3 < pts.length; i += 2) push(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], op, dashed, lit)
+    }
+    const focus = this.focus
+    const live = (h: string | null) => {
+      const n = h ? this.nodes.get(h) : undefined
+      return n && n.op > 0.001 ? n : undefined
+    }
+    const groups: { f: Family; lit: boolean; jx: number; jy: number; jop: number; kids: { n: Node; adopted: boolean; top: number }[]; lo: number; hi: number; row: number }[] = []
+    for (const f of this.fams) {
+      const ps = [live(f.father), live(f.mother)].filter((n): n is Node => !!n)
+      if (!ps.length) continue
+      let jx: number
+      let jy: number
+      let jop: number
+      if (ps.length === 2 && Math.abs(ps[0].y.v - ps[1].y.v) < 24) {
+        const [a, b] = ps[0].x.v < ps[1].x.v ? ps : [ps[1], ps[0]]
+        const ax = a.x.v + (CARD_W / 2) * a.scale.v
+        const bx = b.x.v - (CARD_W / 2) * b.scale.v
+        jx = (ax + bx) / 2
+        jy = (a.y.v + b.y.v) / 2
+        jop = Math.min(a.op, b.op)
+        if (bx > ax) push(ax, jy, bx, jy, jop, false, a.handle === focus || b.handle === focus)
+      } else {
+        const a = ps[0]
+        jx = a.x.v
+        jy = a.y.v + (a.h / 2) * a.scale.v
+        jop = a.op
+      }
+      const kids: { n: Node; adopted: boolean; top: number }[] = []
+      for (const c of f.children) {
+        const n = live(c.ref)
+        if (!n || n.y.v <= jy + 8) continue
+        kids.push({ n, adopted: c.frel !== 'Birth' && c.mrel !== 'Birth', top: n.y.v - (n.h / 2) * n.scale.v })
+      }
+      if (!kids.length) continue
+      const xs = [jx, ...kids.map(k => k.n.x.v)]
+      groups.push({ f, lit: f.father === focus || f.mother === focus, jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
+    }
+    groups.sort((a, b) => a.row - b.row || a.lo - b.lo)
+    const lanes = new Map<number, number[]>()
+    for (const gr of groups) {
+      const ends = lanes.get(gr.row) ?? []
+      let lane = ends.findIndex(end => end < gr.lo - 12)
+      if (lane < 0) lane = ends.length
+      ends[lane] = gr.hi
+      lanes.set(gr.row, ends)
+      const highest = Math.min(...gr.kids.map(k => k.top))
+      let bus = highest - 18 - (lane % 6) * 9
+      if (bus < gr.jy + 12) bus = (gr.jy + highest) / 2
+      for (const k of gr.kids) polyline(elbow(gr.jx, gr.jy, bus, k.n.x.v, k.top), Math.min(gr.jop, k.n.op), k.adopted, gr.lit || k.n.handle === focus)
+    }
+    for (const l of later) emit(...l, true)
+    return count
+  }
+
+  private setHover(h: string | null) {
+    if (h === this.hover) return
+    this.hover = h
+    this.kick()
+  }
+
+  private hit(clientX: number, clientY: number): string | null {
+    const rect = this.root.getBoundingClientRect()
+    const off = this.offset()
+    const x = (clientX - rect.left - off.x) / this.zoom
+    const y = (clientY - rect.top - off.y) / this.zoom
+    let best: Node | null = null
+    for (const n of this.nodes.values()) {
+      if (n.opTo !== 1) continue
+      if (Math.abs(x - n.x.v) <= (CARD_W / 2) * n.scale.v && Math.abs(y - n.y.v) <= (n.h / 2) * n.scale.v) {
+        if (!best || n.handle === this.focus) best = n
+      }
+    }
+    return best?.handle ?? null
+  }
+
+  private onClick = (e: MouseEvent) => {
+    if (this.dragged || e.target !== this.canvas) return
+    const h = this.hit(e.clientX, e.clientY)
+    if (h) this.opts.onSelect(h)
+  }
+
+  private onLeave = () => {
+    if (!this.pointers.size) this.setHover(null)
+  }
+
+  private onDown = (e: PointerEvent) => {
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    this.dragged = false
+    if (this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()]
+      this.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom }
+    }
+  }
+
+  private onMove = (e: PointerEvent) => {
+    const prev = this.pointers.get(e.pointerId)
+    if (!prev) {
+      if (e.pointerType === 'mouse') {
+        const h = this.hit(e.clientX, e.clientY)
+        this.root.style.cursor = h ? 'pointer' : ''
+        if (h && h !== this.hover) this.opts.onHover?.(h)
+        this.setHover(h)
+      }
+      return
+    }
+    const cur = { x: e.clientX, y: e.clientY }
+    this.pointers.set(e.pointerId, cur)
+    if (this.pinch && this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()]
+      this.setZoom((this.pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.dist, (a.x + b.x) / 2, (a.y + b.y) / 2)
+      this.dragged = true
+      return
+    }
+    const dx = cur.x - prev.x
+    const dy = cur.y - prev.y
+    if (!this.dragged && Math.hypot(dx, dy) < 3) return
+    if (!this.dragged) this.root.setPointerCapture(e.pointerId)
+    this.flight = null
+    this.dragged = true
+    this.camX.v += dx
+    this.camY.v += dy
+    this.camX.to = this.camX.v
+    this.camY.to = this.camY.v
+    this.kick()
+  }
+
+  private onUp = (e: PointerEvent) => {
+    this.pointers.delete(e.pointerId)
+    if (this.pointers.size < 2) this.pinch = null
+    if (this.root.hasPointerCapture(e.pointerId)) this.root.releasePointerCapture(e.pointerId)
+    setTimeout(() => (this.dragged = false))
+  }
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault()
+    if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) * 2) {
+      this.setZoom(this.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY)
+    } else {
+      this.flight = null
+      this.camX.v -= e.deltaX
+      this.camY.v -= e.deltaY
+      this.camX.to = this.camX.v
+      this.camY.to = this.camY.v
+      this.kick()
+    }
+  }
+
+  private setZoom(z: number, cx: number, cy: number) {
+    this.flight = null
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
+    const rect = this.root.getBoundingClientRect()
+    const off = this.offset()
+    const wx = (cx - rect.left - off.x) / this.zoom
+    const wy = (cy - rect.top - off.y) / this.zoom
+    this.zoom = next
+    this.camX.v = cx - rect.left - this.root.clientWidth / 2 - wx * next
+    this.camY.v = cy - rect.top - this.root.clientHeight * 0.46 - wy * next
+    this.camX.to = this.camX.v
+    this.camY.to = this.camY.v
+    this.kick()
+  }
+}
+
+const CORNER_STEPS = 4
+
+function elbow(x0: number, y0: number, bus: number, x1: number, y1: number): number[] {
+  const r = Math.min(10, Math.abs(x1 - x0) / 2, (bus - y0) / 2, (y1 - bus) / 2)
+  if (Math.abs(x1 - x0) < 1 || r <= 0) return [x0, y0, x0, bus, x1, bus, x1, y1]
+  const dir = x1 > x0 ? 1 : -1
+  const pts = [x0, y0, x0, bus - r]
+  for (let i = 1; i <= CORNER_STEPS; i++) {
+    const t = (i / CORNER_STEPS) * (Math.PI / 2)
+    pts.push(x0 + dir * r - dir * r * Math.cos(t), bus - r + r * Math.sin(t))
+  }
+  pts.push(x1 - dir * r, bus)
+  for (let i = 1; i <= CORNER_STEPS; i++) {
+    const t = (i / CORNER_STEPS) * (Math.PI / 2)
+    pts.push(x1 - dir * r + dir * r * Math.sin(t), bus + r - r * Math.cos(t))
+  }
+  pts.push(x1, y1)
+  return pts
+}
+
+function instanced(gl: WebGL2RenderingContext, loc: number, size: number, stride: number, offset: number) {
+  gl.enableVertexAttribArray(loc)
+  gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4)
+  gl.vertexAttribDivisor(loc, 1)
+}
+
+function program(gl: WebGL2RenderingContext, vs: string, fs: string) {
+  const p = gl.createProgram()!
+  for (const [type, src] of [
+    [gl.VERTEX_SHADER, vs],
+    [gl.FRAGMENT_SHADER, fs],
+  ] as const) {
+    const s = gl.createShader(type)!
+    gl.shaderSource(s, src)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader error')
+    gl.attachShader(p, s)
+  }
+  gl.linkProgram(p)
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link error')
+  return p
+}
