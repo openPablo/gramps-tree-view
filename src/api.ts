@@ -82,6 +82,47 @@ export async function login(base: string, username: string, password: string) {
   save({ base: cleanBase, access: data.access_token, refresh: data.refresh_token, issued: Date.now() })
 }
 
+export interface OidcProvider {
+  id: string
+  name: string
+}
+
+export async function oidcConfig(): Promise<{ providers: OidcProvider[]; localDisabled: boolean }> {
+  try {
+    const resp = await fetch('/api/oidc/config/', { headers: { Accept: 'application/json' } })
+    if (!resp.ok) return { providers: [], localDisabled: false }
+    const data = await resp.json()
+    if (!data?.enabled) return { providers: [], localDisabled: false }
+    const providers = (data.providers ?? []).map((p: OidcProvider) => ({ id: p.id, name: p.name }))
+    return { providers, localDisabled: !!data.disable_local_auth }
+  } catch {
+    return { providers: [], localDisabled: false }
+  }
+}
+
+export const oidcLoginUrl = (provider: string) => `/api/oidc/login/?provider=${encodeURIComponent(provider)}`
+
+const OIDC_ERRORS: Record<string, string> = {
+  login_failed: 'Signing in with that account did not work. Please try again.',
+  account_not_active: 'Your account is waiting for an administrator to activate it.',
+}
+
+export async function finishOidc(fragment: string) {
+  const params = new URLSearchParams(fragment.replace(/^#/, ''))
+  const error = params.get('error')
+  if (error) throw new ApiError(OIDC_ERRORS[error] ?? `Sign-in failed (${error})`, 401)
+  const code = params.get('code')
+  if (!code) throw new ApiError('Sign-in was interrupted. Please try again.', 400)
+  const resp = await fetch('/api/oidc/tokens/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ code }),
+  })
+  if (!resp.ok) throw new ApiError(await readError(resp), resp.status)
+  const data = await resp.json()
+  save({ base: '', access: data.access_token, refresh: data.refresh_token, issued: Date.now() })
+}
+
 export function logout() {
   save(null)
 }
