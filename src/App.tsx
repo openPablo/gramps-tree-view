@@ -19,6 +19,18 @@ function storedLast() {
   }
 }
 
+async function homePerson(g: Graph) {
+  const config = await fetch('/config.json', { cache: 'no-store' })
+    .then(r => (r.ok ? (r.json() as Promise<{ homePerson?: string }>) : null))
+    .catch(() => null)
+  const configured = config?.homePerson?.trim()
+  if (configured && g.byId.has(configured)) return configured
+  if (configured && g.people.has(configured)) return g.people.get(configured)!.id
+  const meta = await get<{ default_person?: string | null }>('/api/metadata/').catch(() => null)
+  const def = meta?.default_person ? g.people.get(meta.default_person) : undefined
+  return def?.id ?? [...g.byId.keys()].sort()[0]
+}
+
 export default function App() {
   const [loggedIn, setLoggedIn] = createSignal(isLoggedIn())
   const [graph, setGraph] = createSignal<Graph | null>(null)
@@ -29,6 +41,9 @@ export default function App() {
   const [toast, setToast] = createSignal('')
   const [help, setHelp] = createSignal(false)
   const [lens, setLens] = createSignal(true)
+  const [menu, setMenu] = createSignal(false)
+  const [expanded, setExpanded] = createSignal(false)
+  let swipeY: number | null = null
   const [home, setHome] = createSignal<string | null>(null)
   let host!: HTMLDivElement
   let view: TreeView | null = null
@@ -75,14 +90,11 @@ export default function App() {
       const g = await loadGraph()
       setGraph(g)
       if (!g.people.size) return
+      const homeId = await homePerson(g)
+      setHome(g.byId.get(homeId)?.handle ?? null)
       let id = decodeURIComponent(location.hash.slice(1))
       if (!g.byId.has(id)) id = storedLast() ?? ''
-      if (!g.byId.has(id)) {
-        const meta = await get<{ default_person?: string | null }>('/api/metadata/').catch(() => null)
-        const def = meta?.default_person ? g.people.get(meta.default_person) : undefined
-        id = def?.id ?? [...g.byId.keys()].sort()[0]
-      }
-      setHome(g.byId.get(id)?.handle ?? null)
+      if (!g.byId.has(id)) id = homeId
       history.replaceState(null, '', `#${id}`)
       applyHash(g)
     } catch (err) {
@@ -257,7 +269,10 @@ export default function App() {
             <span>Stamboom</span>
           </div>
           <Show when={graph()}>{g => <Search graph={g()} onPick={go} inputRef={el => (searchInput = el)} />}</Show>
-          <div class="bar-actions">
+          <button type="button" class="menu-toggle" aria-label="Menu" aria-expanded={menu() ? 'true' : 'false'} onClick={() => setMenu(v => !v)}>
+            <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" /></svg>
+          </button>
+          <div class={{ 'bar-actions': true, open: menu() }} onClick={() => setMenu(false)}>
             <button type="button" aria-pressed={lens() ? 'true' : 'false'} title="Highlight the selected person's bloodline (L)" onClick={() => setLens(v => !v)}>
               Bloodline
             </button>
@@ -270,7 +285,7 @@ export default function App() {
           </div>
         </header>
 
-        <div class="stage">
+        <div class="stage" onPointerDown={() => setMenu(false)}>
           <div class="tree-host" ref={host} />
           <Show when={error()}>
             <div class="stage-message" role="alert">
@@ -354,11 +369,29 @@ export default function App() {
           </Show>
         </div>
 
-        <Show when={sheetKey()} keyed>
-          {k => (
-            <Sheet graph={k.g} focus={k.f} canEdit={canEdit()} canAdd={canAdd()} onGo={go} onSaved={onSaved} />
-          )}
-        </Show>
+        <div class={{ 'sheet-wrap': true, expanded: expanded() }} onPointerDown={() => setMenu(false)}>
+          <button
+            type="button"
+            class="sheet-handle"
+            aria-label={expanded() ? 'Show less' : 'Show more'}
+            aria-expanded={expanded() ? 'true' : 'false'}
+            onPointerDown={e => (swipeY = e.clientY)}
+            onPointerUp={e => {
+              const dy = swipeY === null ? 0 : e.clientY - swipeY
+              swipeY = null
+              if (dy < -24) setExpanded(true)
+              else if (dy > 24) setExpanded(false)
+              else setExpanded(v => !v)
+            }}
+          >
+            <span />
+          </button>
+          <Show when={sheetKey()} keyed>
+            {k => (
+              <Sheet graph={k.g} focus={k.f} canEdit={canEdit()} canAdd={canAdd()} onGo={go} onSaved={onSaved} />
+            )}
+          </Show>
+        </div>
 
         <Show when={toast()}>
           <div class="toast" role="status">

@@ -37,6 +37,9 @@ export class CardAtlas {
   private measures = new Map<string, Measure>()
   private photos = new Map<string, HTMLImageElement | 'loading' | 'failed'>()
   private layer = 0
+  private filled = 1
+  private frameNo = 1
+  private layerUsed = new Float64Array(LAYERS)
   private x = 0
   private y = 0
   private rowH = 0
@@ -63,6 +66,12 @@ export class CardAtlas {
     this.slots.clear()
     this.measures.clear()
     this.layer = this.x = this.y = this.rowH = 0
+    this.filled = 1
+    this.layerUsed.fill(0)
+  }
+
+  nextFrame() {
+    this.frameNo++
   }
 
   forget(handle: string) {
@@ -75,10 +84,28 @@ export class CardAtlas {
   }
 
   get(handle: string) {
-    return this.slots.get(handle)
+    const slot = this.slots.get(handle)
+    if (slot) this.layerUsed[slot.layer] = this.frameNo
+    return slot
   }
 
-  /** Returns null when the atlas is full: reset and draw again. */
+  private nextLayer() {
+    this.x = this.y = this.rowH = 0
+    if (this.filled < LAYERS) {
+      this.layer = this.filled++
+      return true
+    }
+    let victim = -1
+    for (let l = 0; l < LAYERS; l++) {
+      if (l !== this.layer && this.layerUsed[l] < this.frameNo && (victim < 0 || this.layerUsed[l] < this.layerUsed[victim])) victim = l
+    }
+    if (victim < 0) return false
+    for (const [h, s] of this.slots) if (s.layer === victim) this.slots.delete(h)
+    this.layer = victim
+    return true
+  }
+
+  /** Returns null when every layer is in use this frame: reset and draw again. */
   draw(handle: string): AtlasSlot | null {
     const m = this.measure(handle)
     const w = Math.ceil(CARD_W * SCALE)
@@ -88,17 +115,15 @@ export class CardAtlas {
       this.y += this.rowH + PAD
       this.rowH = 0
     }
-    if (this.y + h > SIZE) {
-      this.layer++
-      this.x = this.y = this.rowH = 0
-    }
-    if (this.layer >= LAYERS) return null
+    if (this.y + h > SIZE && !this.nextLayer()) return null
+    this.layerUsed[this.layer] = this.frameNo
     this.paint(handle, m, w, h)
     const gl = this.gl
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, this.x, this.y, this.layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.ctx.getImageData(0, 0, w, h))
     this.uploadMips(w, h)
+    this.slots.delete(handle)
     const slot = { layer: this.layer, u0: this.x / SIZE, v0: this.y / SIZE, u1: (this.x + w) / SIZE, v1: (this.y + h) / SIZE }
     this.slots.set(handle, slot)
     this.x += w + PAD

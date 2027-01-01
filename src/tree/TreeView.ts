@@ -296,11 +296,13 @@ export class TreeView {
       this.originX = n.x.to
       this.originY = n.y.to
     }
-    if (first) this.zoom = this.fitZoom()
-    this.aimCamera()
     if (first) {
-      this.camX.v = this.camX.to
-      this.camY.v = this.camY.to
+      this.zoom = this.fitZoom()
+      this.flight = null
+      this.camX.v = this.camX.to = -this.originX * this.zoom
+      this.camY.v = this.camY.to = -this.originY * this.zoom
+    } else {
+      this.aimCamera()
     }
     this.kick()
   }
@@ -352,7 +354,8 @@ export class TreeView {
   }
 
   private fitZoom() {
-    return Math.min(1, Math.max(0.45, this.root.clientWidth / 1000))
+    const w = this.root.clientWidth
+    return Math.min(1, Math.max(w < 600 ? 0.6 : 0.45, w / 1000))
   }
 
   private aimCamera() {
@@ -521,6 +524,7 @@ export class TreeView {
       return sx + rx > 0 && sx - rx < w && sy + ry > 0 && sy - ry < h
     }
 
+    this.atlas.nextFrame()
     const order = [...this.nodes.values()].filter(n => n.op > 0.001 && visible(n))
     order.sort((a, b) => this.rank(a) - this.rank(b))
     if (this.cardData.length < order.length * CARD_FLOATS) this.cardData = new Float32Array(order.length * CARD_FLOATS * 2)
@@ -616,7 +620,7 @@ export class TreeView {
   private placePortals(off: { x: number; y: number }, w: number, h: number) {
     const used = new Set<string>()
     if (this.zoom >= PORTAL_ZOOM) {
-      const k = Math.min(1, Math.max(0.8, this.zoom))
+      const k = Math.min(1, Math.max(0.6, this.zoom * 1.15))
       for (const p of this.portals) {
         const x = off.x + p.x * this.zoom
         const y = off.y + p.y * this.zoom
