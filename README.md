@@ -13,6 +13,8 @@ through quickly, even with thousands of people.
 - Arrow keys walk the family: up to a parent, down to a child, left and right to partners and
   siblings. Going back takes you the way you came.
 - Highlights the selected person's ancestors and descendants and fades the rest.
+- A list of everyone, with a filter (name, place, year or ID) and sorting by name, birth, death or ID.
+  Switch between tree and list with the buttons at the top or the V key.
 - Relatives who end up far apart on the map get a label you can click instead of a long line.
 - A side panel with life events, family, notes and photos. Names, dates and places can be edited,
   and parents, partners and children added, with the same permissions as Gramps Web.

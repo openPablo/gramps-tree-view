@@ -204,8 +204,18 @@ export function siblingOrder(g: Graph, handle: string): string[] {
   return fam ? fam.children.map(c => c.ref).filter(h => g.people.has(h)) : [handle]
 }
 
+export function norm(s: string) {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+
+export function dateKey(e: LifeEvent | null) {
+  const full = e?.date.match(/(?<!\d)(\d{3,4})-(\d\d)-(\d\d)/)
+  if (full) return Number(full[1]) * 10000 + Number(full[2]) * 100 + Number(full[3])
+  const y = year(e)
+  return y ? Number(y) * 10000 : null
+}
+
 export function searchPeople(g: Graph, query: string, limit = 8): Person[] {
-  const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   const tokens = norm(query).split(/\s+/).filter(Boolean)
   if (!tokens.length) return []
   const hits: { p: Person; score: number }[] = []

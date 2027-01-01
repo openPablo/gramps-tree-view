@@ -326,6 +326,180 @@ select {
   stroke-linejoin: round;
 }
 
+/* List view */
+
+.stage.listing > :is(.tree-host, .trail, .zoom, .pad, .help) {
+  visibility: hidden;
+}
+
+.view-switch {
+  display: flex;
+}
+
+.view-switch button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.view-switch button:last-child {
+  border-radius: 0 4px 4px 0;
+  margin-left: -1px;
+}
+
+.view-switch button[aria-pressed='true'] {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--green-ink);
+  position: relative;
+}
+
+.people-list {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+.people-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.people-list-tools input {
+  flex: 0 1 420px;
+  min-height: 40px;
+}
+
+.people-list-tools span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.people-list-body {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.people-list table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.people-list th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0;
+  background: var(--paper-deep);
+  border-bottom: 1px solid var(--rule-strong);
+  text-align: left;
+}
+
+.people-list th button {
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  padding: 0 14px;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.sort-mark {
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--green);
+}
+
+.people-list tbody tr {
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.people-list tbody tr:hover {
+  background: var(--paper-deep);
+}
+
+.people-list tbody tr.current {
+  background: var(--card);
+  box-shadow: inset 4px 0 0 var(--green);
+}
+
+.people-list td {
+  padding: 8px 14px;
+  vertical-align: top;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.people-list td .muted {
+  display: block;
+  font-size: 13px;
+}
+
+.people-list .col-name {
+  width: 38%;
+}
+
+.people-list .col-id {
+  width: 90px;
+  white-space: nowrap;
+}
+
+.person-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.people-list tr.current .person-link {
+  color: var(--green);
+}
+
+.people-list .years {
+  display: none;
+}
+
+.people-list-empty {
+  padding: 24px 20px;
+}
+
+@media (max-width: 860px) {
+  .people-list-tools {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .people-list :is(.col-birth, .col-death, .col-id) {
+    display: none;
+  }
+
+  .people-list .col-name {
+    width: auto;
+  }
+
+  .people-list .years {
+    display: block;
+  }
+
+  .view-switch button {
+    flex: 1;
+    min-width: 0 !important;
+  }
+}
+
 /* Person sheet */
 
 .sheet-wrap {

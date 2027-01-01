@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js'
 import { canAdd, canEdit, get, isLoggedIn, logout } from './api'
 import Login from './components/Login'
+import PeopleList from './components/PeopleList'
 import Search from './components/Search'
 import Sheet from './components/Sheet'
 import { details, forgetDetails } from './details'
@@ -10,6 +11,17 @@ import { treeLayout } from './layout'
 import { type Direction, TreeView } from './tree/TreeView'
 
 const LAST_KEY = 'stamboom.last'
+const VIEW_KEY = 'stamboom.view'
+
+type View = 'tree' | 'list'
+
+function storedView(): View {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
 
 function storedLast() {
   try {
@@ -43,6 +55,7 @@ export default function App() {
   const [lens, setLens] = createSignal(true)
   const [menu, setMenu] = createSignal(false)
   const [expanded, setExpanded] = createSignal(false)
+  const [mode, setMode] = createSignal<View>(storedView())
   let swipeY: number | null = null
   const [home, setHome] = createSignal<string | null>(null)
   let host!: HTMLDivElement
@@ -165,6 +178,16 @@ export default function App() {
     return targets(g, f)
   })
 
+  const showView = (v: View) => {
+    setMode(v)
+    setHelp(false)
+    try {
+      localStorage.setItem(VIEW_KEY, v)
+    } catch {
+      /* not essential */
+    }
+  }
+
   const nameOf = (h: string | undefined) => {
     const p = h ? graph()?.people.get(h) : undefined
     return p ? fullName(p) : ''
@@ -181,6 +204,18 @@ export default function App() {
         return
       }
       if (e.altKey || e.metaKey || e.ctrlKey) return
+      if (e.key === 'v') {
+        e.preventDefault()
+        showView(mode() === 'tree' ? 'list' : 'tree')
+        return
+      }
+      if (mode() === 'list') {
+        if (e.key === '/') {
+          e.preventDefault()
+          searchInput?.focus()
+        }
+        return
+      }
       const action: Record<string, () => void> = {
         '/': () => searchInput?.focus(),
         '?': () => setHelp(v => !v),
@@ -273,20 +308,33 @@ export default function App() {
             <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" /></svg>
           </button>
           <div class={{ 'bar-actions': true, open: menu() }} onClick={() => setMenu(false)}>
-            <button type="button" aria-pressed={lens() ? 'true' : 'false'} title="Highlight the selected person's bloodline (L)" onClick={() => setLens(v => !v)}>
-              Bloodline
-            </button>
-            <button type="button" onClick={() => view?.recenter()}>
-              Centre
-            </button>
+            <div class="view-switch" role="group" aria-label="View">
+              <button type="button" aria-pressed={mode() === 'tree' ? 'true' : 'false'} title="Family tree (V)" onClick={() => showView('tree')}>
+                Tree
+              </button>
+              <button type="button" aria-pressed={mode() === 'list' ? 'true' : 'false'} title="List of everyone (V)" onClick={() => showView('list')}>
+                List
+              </button>
+            </div>
+            <Show when={mode() === 'tree'}>
+              <button type="button" aria-pressed={lens() ? 'true' : 'false'} title="Highlight the selected person's bloodline (L)" onClick={() => setLens(v => !v)}>
+                Bloodline
+              </button>
+              <button type="button" onClick={() => view?.recenter()}>
+                Centre
+              </button>
+            </Show>
             <button type="button" onClick={signOut}>
               Sign out
             </button>
           </div>
         </header>
 
-        <div class="stage" onPointerDown={() => setMenu(false)}>
+        <div class={{ stage: true, listing: mode() === 'list' }} onPointerDown={() => setMenu(false)}>
           <div class="tree-host" ref={host} />
+          <Show when={mode() === 'list' && graph()}>
+            {g => <PeopleList graph={g()} focus={focus()} onPick={go} />}
+          </Show>
           <Show when={error()}>
             <div class="stage-message" role="alert">
               <p>{error()}</p>
@@ -362,6 +410,8 @@ export default function App() {
                 <dd>Centre on the selected person</dd>
                 <dt><kbd>H</kbd></dt>
                 <dd>Back to the home person</dd>
+                <dt><kbd>V</kbd></dt>
+                <dd>Switch between the tree and the list</dd>
               </dl>
               <p>The arrows on the cards show where each key goes. Relatives placed far away are linked by a label instead of a long line: click it to fly there.</p>
               <button type="button" onClick={() => setHelp(false)}>Close</button>
