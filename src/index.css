@@ -328,7 +328,9 @@ select {
 
 /* List view */
 
-.stage.listing > :is(.tree-host, .trail, .zoom, .pad, .help) {
+.stage.mode-list > :is(.tree-host, .trail, .zoom, .pad, .help),
+.stage.mode-tree > .fam-host,
+.stage.mode-families > .tree-host:not(.fam-host) {
   visibility: hidden;
 }
 
@@ -1161,5 +1163,375 @@ kbd {
 
   .sheet-head p {
     margin-top: 2px;
+  }
+}
+
+/* Deceased */
+
+.dagger {
+  margin-left: 0.3em;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Access */
+
+.access-toggle {
+  position: relative;
+}
+
+.badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--error);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.access {
+  grid-column: 1 / -1;
+  grid-row: 2 / -1;
+  z-index: 4;
+  overflow: auto;
+  background: var(--paper);
+}
+
+.access-inner {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 28px 24px 60px;
+  display: grid;
+  gap: 18px;
+}
+
+.access-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.access h1 {
+  margin: 0;
+  font: 700 34px/1.1 var(--display);
+}
+
+.access h2 {
+  margin: 0 0 10px;
+  font: 700 22px/1.2 var(--display);
+  color: var(--green);
+}
+
+.access-card {
+  background: var(--card);
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  padding: 18px 20px;
+}
+
+.access-card p {
+  margin: 0 0 12px;
+}
+
+.access-card.waiting {
+  border-color: var(--green);
+  box-shadow: inset 4px 0 0 var(--green);
+}
+
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.invite-actions code {
+  padding: 8px 12px;
+  background: var(--paper);
+  border-radius: 4px;
+  font-size: 15px;
+}
+
+.access-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.access-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.waiting .access-list > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.access-list > li:first-child {
+  border-top: 0;
+}
+
+.access-who {
+  display: flex;
+  flex-direction: column;
+}
+
+.access-who .small {
+  overflow-wrap: anywhere;
+}
+
+.access-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.access-actions select {
+  width: auto;
+  min-height: 40px;
+}
+
+.access-you {
+  white-space: nowrap;
+}
+
+button.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+button.quiet:hover:not(:disabled) {
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+button.link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.access-linked {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+
+.access-link-search {
+  position: relative;
+  display: flex;
+  gap: 6px;
+}
+
+.access-link-search input {
+  min-height: 40px;
+}
+
+.access-link-search ul {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  box-shadow: 0 14px 30px rgba(60, 40, 20, 0.22);
+}
+
+.access-link-search ul button {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-weight: 400;
+}
+
+.access-link-search ul button:hover {
+  background: var(--paper);
+}
+
+.roles summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.roles dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  margin: 12px 0 0;
+}
+
+.roles dt {
+  font-weight: 700;
+}
+
+.roles dd {
+  margin: 0;
+}
+
+@media (max-width: 860px) {
+  .access-inner {
+    padding: 18px 14px 40px;
+  }
+
+  .access h1 {
+    font-size: 28px;
+  }
+
+  .access-list > li,
+  .waiting .access-list > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .access-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+}
+
+.menu-toggle {
+  position: relative;
+}
+
+.menu-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--error);
+  border: 2px solid var(--card);
+}
+
+/* Families view */
+
+.family-bar {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 270px);
+  padding: 8px 10px;
+  background: rgba(251, 247, 238, 0.92);
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(60, 40, 20, 0.15);
+}
+
+.family-bar label {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.family-bar select {
+  width: auto;
+  max-width: 340px;
+  min-height: 36px;
+  font-size: 15px;
+}
+
+.family-bar button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+
+.tree-tabs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.tree-tab {
+  position: absolute;
+  left: 0;
+  top: 0;
+  min-height: 0;
+  height: 24px;
+  min-width: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-strong);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: var(--card);
+  color: var(--green);
+  font: 700 13px/22px var(--serif);
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 3px 6px rgba(60, 40, 20, 0.15);
+  transform-origin: center top;
+  will-change: transform;
+}
+
+.tree-tab.pressed {
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.tree-tab:hover {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--green-ink);
+}
+
+.tree-tab-above {
+  border-top: 1px dashed var(--line);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  transform-origin: center bottom;
+  box-shadow: none;
+}
+
+@media (max-width: 860px) {
+  .family-bar {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 184px);
+    padding: 6px;
+  }
+
+  .family-bar label {
+    display: none;
+  }
+
+  .family-bar select {
+    max-width: 100%;
+    flex: 1 1 100%;
   }
 }

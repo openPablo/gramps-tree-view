@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js'
-import { dateKey, fullName, type Graph, lifespan, norm, type Person } from '../graph'
+import { dateKey, deceased, fullName, type Graph, lifespan, norm, type Person } from '../graph'
 
 type Column = 'name' | 'birth' | 'death' | 'id'
 
@@ -154,6 +154,12 @@ export default function PeopleList(props: Props) {
                   <td class="col-name">
                     <button type="button" class="person-link" onClick={e => (e.stopPropagation(), props.onPick(p().handle))}>
                       {fullName(p())}
+                      <Show when={deceased(p())}>
+                        <span class="dagger" title="Deceased">
+                          <span aria-hidden="true">†</span>
+                          <span class="visually-hidden">, deceased</span>
+                        </span>
+                      </Show>
                     </button>
                     <span class="years muted">{lifespan(p())}</span>
                   </td>

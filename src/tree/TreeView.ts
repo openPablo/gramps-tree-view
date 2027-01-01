@@ -1,4 +1,4 @@
-import { bloodline, type Family, fullName, type Graph, lifespan } from '../graph'
+import { bloodline, deceased, type Family, fullName, type Graph, lifespan } from '../graph'
 import { CARD_W, type Point } from '../layout'
 import { CardAtlas } from './atlas'
 import { CARD_FS, CARD_VS, LINE_FS, LINE_VS } from './shaders'
@@ -83,6 +83,15 @@ interface Node {
 export interface TreeViewOptions {
   onSelect: (handle: string) => void
   onHover?: (handle: string) => void
+  onTab?: (tab: CardTab) => void
+}
+
+export interface CardTab {
+  handle: string
+  side: 'below' | 'above'
+  text: string
+  title: string
+  pressed?: boolean
 }
 
 export class TreeView {
@@ -115,6 +124,9 @@ export class TreeView {
   private hints = new Map<Direction, { handle: string; el: HTMLSpanElement }>()
   private hintLayer: HTMLDivElement
   private portalLayer: HTMLDivElement
+  private tabLayer: HTMLDivElement
+  private tabs: CardTab[] = []
+  private tabEls = new Map<string, HTMLButtonElement>()
   private portals: Portal[] = []
   private portalEls = new Map<string, HTMLButtonElement>()
   private lens: { blood: Set<string>; line: Set<string> } | null = null
@@ -163,7 +175,9 @@ export class TreeView {
     this.portalLayer = document.createElement('div')
     this.portalLayer.className = 'tree-portals'
     this.portalLayer.setAttribute('aria-hidden', 'true')
-    root.append(this.canvas, this.portalLayer, this.hintLayer, this.a11y, this.minimap)
+    this.tabLayer = document.createElement('div')
+    this.tabLayer.className = 'tree-tabs'
+    root.append(this.canvas, this.portalLayer, this.tabLayer, this.hintLayer, this.a11y, this.minimap)
     const mapTo = (e: PointerEvent) => {
       const r = this.minimap.getBoundingClientRect()
       const m = this.mapTransform()
@@ -256,6 +270,7 @@ export class TreeView {
     this.minimap.remove()
     this.hintLayer.remove()
     this.portalLayer.remove()
+    this.tabLayer.remove()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 
@@ -350,6 +365,11 @@ export class TreeView {
     this.kick()
   }
 
+  setTabs(tabs: CardTab[]) {
+    this.tabs = tabs
+    this.kick()
+  }
+
   setLens(on: boolean) {
     this.lensOn = on
     this.applyLens()
@@ -418,7 +438,7 @@ export class TreeView {
     const p = this.graph!.people.get(h)!
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = [fullName(p), lifespan(p)].filter(Boolean).join(', ')
+    button.textContent = [fullName(p), lifespan(p), deceased(p) && !p.death?.date ? 'deceased' : ''].filter(Boolean).join(', ')
     button.addEventListener('click', () => this.opts.onSelect(h))
     button.addEventListener('focus', () => {
       this.setHover(h)
@@ -639,6 +659,7 @@ export class TreeView {
     this.drawMinimap()
     this.placeHints(off, w, h)
     this.placePortals(off, w, h)
+    this.placeTabs(off, w, h)
     return again
   }
 
@@ -700,6 +721,50 @@ export class TreeView {
       if (!used.has(key)) {
         el.remove()
         this.portalEls.delete(key)
+      }
+    }
+  }
+
+  private placeTabs(off: { x: number; y: number }, w: number, h: number) {
+    const used = new Set<string>()
+    const k = Math.min(1, Math.max(0.55, this.zoom * 1.15))
+    if (this.zoom >= TEXT_ZOOM) {
+      for (const t of this.tabs) {
+        const n = this.nodes.get(t.handle)
+        if (!n) continue
+        const x = off.x + n.x.v * this.zoom
+        const edge = (n.h / 2) * n.scale.v * this.zoom
+        const y = off.y + n.y.v * this.zoom + (t.side === 'below' ? edge : -edge)
+        if (x < -100 || x > w + 100 || y < -60 || y > h + 60) continue
+        const key = `${t.side}:${t.handle}`
+        used.add(key)
+        let el = this.tabEls.get(key)
+        if (!el) {
+          el = document.createElement('button')
+          el.type = 'button'
+          el.tabIndex = -1
+          el.className = `tree-tab tree-tab-${t.side}`
+          el.addEventListener('pointerdown', e => e.stopPropagation())
+          el.addEventListener('dblclick', e => e.stopPropagation())
+          this.tabLayer.append(el)
+          this.tabEls.set(key, el)
+        }
+        if (el.textContent !== t.text) el.textContent = t.text
+        el.title = t.title
+        el.setAttribute('aria-label', t.title)
+        el.classList.toggle('pressed', !!t.pressed)
+        el.onclick = e => {
+          e.stopPropagation()
+          this.opts.onTab?.(t)
+        }
+        el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, ${t.side === 'below' ? '0' : '-100%'}) scale(${k.toFixed(3)})`
+        el.style.opacity = String(Math.max(n.op, 0.5))
+      }
+    }
+    for (const [key, el] of this.tabEls) {
+      if (!used.has(key)) {
+        el.remove()
+        this.tabEls.delete(key)
       }
     }
   }

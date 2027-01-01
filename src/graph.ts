@@ -15,6 +15,7 @@ export interface Person {
   sex: Sex
   birth: LifeEvent | null
   death: LifeEvent | null
+  died: boolean
   photo: string | null
   parentFamilies: string[]
   families: string[]
@@ -45,6 +46,7 @@ const PEOPLE_PATH =
 const FAMILY_PATH = '/api/families/?keys=handle,father_handle,mother_handle,child_ref_list,type'
 
 interface RawProfileEvent {
+  type?: string
   date?: string
   place?: string
   place_name?: string
@@ -132,6 +134,7 @@ export async function loadGraph(): Promise<Graph> {
       sex: r.profile.sex,
       birth: event(r.profile.birth),
       death: event(r.profile.death),
+      died: !!(r.profile.death?.type || r.profile.death?.date),
       photo: r.media_list[0]?.ref ?? null,
       parentFamilies: r.parent_family_list,
       families: r.family_list,
@@ -158,6 +161,14 @@ export function fullName(p: Person) {
 
 export function year(e: LifeEvent | null) {
   return e?.date.match(/\d{3,4}/)?.[0] ?? ''
+}
+
+const PRESUMED_DEAD_AFTER = 110
+
+export function deceased(p: Person) {
+  if (p.died) return true
+  const b = Number(year(p.birth))
+  return b > 0 && new Date().getFullYear() - b > PRESUMED_DEAD_AFTER
 }
 
 export function lifespan(p: Person) {

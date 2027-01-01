@@ -1,5 +1,5 @@
 import { mediaUrl } from '../api'
-import { fullName, type Graph, initials, lifespan } from '../graph'
+import { deceased, fullName, type Graph, initials, lifespan } from '../graph'
 import { CARD_H, CARD_W } from '../layout'
 
 const SIZE = 2048
@@ -207,6 +207,7 @@ export class CardAtlas {
       ctx.textBaseline = 'middle'
       ctx.fillText(initials(p), 37, py + 28)
     }
+    if (deceased(p)) mourningBand(ctx, 10, py, 54)
 
     const block = m.lines.length * NAME_LINE + (m.years ? YEARS_LINE + 2 : 0)
     let ty = (m.h - block) / 2
@@ -241,6 +242,25 @@ export class CardAtlas {
     img.src = mediaUrl(`/api/media/${media}/thumbnail/160?square=true`)
     return null
   }
+}
+
+function mourningBand(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+  const at = 15
+  const width = 7
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(x, y, size, size)
+  ctx.clip()
+  ctx.translate(x + size, y)
+  ctx.rotate(Math.PI / 4)
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.3)'
+  ctx.shadowBlur = 2 * SCALE
+  ctx.fillStyle = '#231c15'
+  ctx.fillRect(-size, at - width / 2, size * 2, width)
+  ctx.shadowColor = 'transparent'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)'
+  ctx.fillRect(-size, at - width / 2 + 1, size * 2, 0.6)
+  ctx.restore()
 }
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, max: number) {

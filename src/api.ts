@@ -182,7 +182,8 @@ export async function request<T>(
   }
   if (resp.status === 304) return { data: undefined as T, etag: resp.headers.get('ETag'), notModified: true }
   if (!resp.ok) throw new ApiError(await readError(resp), resp.status)
-  const data = resp.status === 204 ? (undefined as T) : ((await resp.json()) as T)
+  const text = await resp.text()
+  const data = (text ? JSON.parse(text) : undefined) as T
   return { data, etag: resp.headers.get('ETag'), notModified: false }
 }
 

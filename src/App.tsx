@@ -1,23 +1,27 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js'
 import { canAdd, canEdit, get, isLoggedIn, logout } from './api'
+import Access, { canManageUsers, loadUsers, waiting } from './components/Access'
 import Login from './components/Login'
 import PeopleList from './components/PeopleList'
 import Search from './components/Search'
 import Sheet from './components/Sheet'
 import { details, forgetDetails } from './details'
+import { createFamilies } from './families'
 import { forgetPlaces } from './edit'
 import { children, fullName, type Graph, loadGraph, parents, rowMates } from './graph'
-import { treeLayout } from './layout'
-import { type Direction, TreeView } from './tree/TreeView'
+import { type Point, treeLayout } from './layout'
+import { type CardTab, type Direction, TreeView } from './tree/TreeView'
 
 const LAST_KEY = 'stamboom.last'
 const VIEW_KEY = 'stamboom.view'
 
-type View = 'tree' | 'list'
+type View = 'tree' | 'list' | 'families'
+const VIEWS: View[] = ['tree', 'list', 'families']
 
 function storedView(): View {
   try {
-    return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'tree'
+    const v = localStorage.getItem(VIEW_KEY) as View
+    return VIEWS.includes(v) ? v : 'tree'
   } catch {
     return 'tree'
   }
@@ -56,11 +60,16 @@ export default function App() {
   const [menu, setMenu] = createSignal(false)
   const [expanded, setExpanded] = createSignal(false)
   const [mode, setMode] = createSignal<View>(storedView())
+  const [access, setAccess] = createSignal(false)
+  const [pending, setPending] = createSignal(0)
   let swipeY: number | null = null
   const [home, setHome] = createSignal<string | null>(null)
   let host!: HTMLDivElement
+  let famHost!: HTMLDivElement
   let view: TreeView | null = null
+  let famView: TreeView | null = null
   let shownGraph: Graph | null = null
+  let famShown: Graph | null = null
   let searchInput: HTMLInputElement | undefined
   let toastTimer = 0
   const downTo = new Map<string, string>()
@@ -110,11 +119,25 @@ export default function App() {
       if (!g.byId.has(id)) id = homeId
       history.replaceState(null, '', `#${id}`)
       applyHash(g)
+      checkPending()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (!isLoggedIn()) setLoggedIn(false)
       setError(msg)
     }
+  }
+
+  const notify = (message: string) => {
+    clearTimeout(toastTimer)
+    setToast(message)
+    toastTimer = window.setTimeout(() => setToast(''), 3500)
+  }
+
+  const checkPending = () => {
+    if (!canManageUsers()) return
+    loadUsers()
+      .then(users => setPending(waiting(users).length))
+      .catch(() => undefined)
   }
 
   const onSaved = async (changed: string[], message: string) => {
@@ -123,9 +146,7 @@ export default function App() {
     const g = await loadGraph()
     setGraph(g)
     setVersion(v => v + 1)
-    clearTimeout(toastTimer)
-    setToast(message)
-    toastTimer = window.setTimeout(() => setToast(''), 3500)
+    notify(message)
   }
 
   const spots = createMemo(() => {
@@ -133,9 +154,24 @@ export default function App() {
     return g ? treeLayout(g) : null
   })
 
+  const fam = createFamilies(graph, focus)
+
+  const shown = createMemo<{ g: Graph; spots: Map<string, Point> } | null>(() => {
+    if (mode() === 'families') {
+      const c = fam.chart()
+      return c ? { g: c.graph, spots: c.spots } : null
+    }
+    const g = graph()
+    const sp = spots()
+    return g && sp ? { g, spots: sp } : null
+  })
+
+  const activeView = () => (mode() === 'families' ? famView : view)
+
   const row = (g: Graph, f: string) => {
-    const at = spots()?.get(f)
-    const spot = (h: string) => spots()?.get(h)
+    const sp = shown()?.spots
+    const at = sp?.get(f)
+    const spot = (h: string) => sp?.get(h)
     return rowMates(g, f)
       .filter(h => {
         const p = spot(h)
@@ -162,9 +198,9 @@ export default function App() {
   }
 
   const move = (dir: Direction) => {
-    const g = graph()
+    const g = shown()?.g
     const f = focus()
-    if (!g || !f) return
+    if (!g || !f || !g.people.has(f)) return
     const target = targets(g, f)[dir]
     if (!target) return
     lateral = dir === 'left' || dir === 'right' ? { from: f, dir } : null
@@ -172,14 +208,15 @@ export default function App() {
   }
 
   const moves = createMemo(() => {
-    const g = graph()
+    const g = shown()?.g
     const f = focus()
-    if (!g || !f) return {}
+    if (!g || !f || !g.people.has(f)) return {}
     return targets(g, f)
   })
 
   const showView = (v: View) => {
     setMode(v)
+    setAccess(false)
     setHelp(false)
     try {
       localStorage.setItem(VIEW_KEY, v)
@@ -204,9 +241,10 @@ export default function App() {
         return
       }
       if (e.altKey || e.metaKey || e.ctrlKey) return
+      if (access()) return
       if (e.key === 'v') {
         e.preventDefault()
-        showView(mode() === 'tree' ? 'list' : 'tree')
+        showView(VIEWS[(VIEWS.indexOf(mode()) + 1) % VIEWS.length])
         return
       }
       if (mode() === 'list') {
@@ -219,11 +257,15 @@ export default function App() {
       const action: Record<string, () => void> = {
         '/': () => searchInput?.focus(),
         '?': () => setHelp(v => !v),
-        '+': () => view?.zoomBy(1.25),
-        '=': () => view?.zoomBy(1.25),
-        '-': () => view?.zoomBy(0.8),
-        c: () => view?.recenter(),
-        l: () => setLens(v => !v),
+        '+': () => activeView()?.zoomBy(1.25),
+        '=': () => activeView()?.zoomBy(1.25),
+        '-': () => activeView()?.zoomBy(0.8),
+        c: () => activeView()?.recenter(),
+        l: () => mode() === 'tree' && setLens(v => !v),
+        Enter: () => {
+          const f = focus()
+          if (mode() === 'families' && f && fam.descendants()(f)) fam.toggle(f)
+        },
         h: () => {
           const h = home()
           if (h) go(h)
@@ -246,6 +288,7 @@ export default function App() {
       window.removeEventListener('hashchange', onHash)
       window.removeEventListener('keydown', onKey)
       view?.destroy()
+      famView?.destroy()
     }
   })
 
@@ -269,7 +312,43 @@ export default function App() {
     },
   )
 
-  createEffect(moves, m => view?.setHints(m))
+  const onTab = (t: CardTab) => {
+    if (t.side === 'below') fam.toggle(t.handle)
+    else fam.showFamilyOf(t.handle)
+    if (t.side === 'above' || t.handle !== focus()) go(t.handle)
+  }
+
+  createEffect(
+    () => (mode() === 'families' ? ([fam.chart(), focus()] as const) : null),
+    state => {
+      if (!state || !famHost) return
+      const [c, f] = state
+      if (!c || !f) return
+      if (!famView) {
+        try {
+          famView = new TreeView(famHost, { onSelect: go, onHover: h => void details(h).catch(() => undefined), onTab })
+          famView.setLens(false)
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e))
+          return
+        }
+      }
+      if (c.graph !== famShown) {
+        famShown = c.graph
+        famView.setGraph(c.graph, c.spots)
+      }
+      famView.setTabs(c.tabs)
+      if (c.graph.people.has(f)) famView.setFocus(f)
+    },
+  )
+
+  createEffect(
+    () => [moves(), mode()] as const,
+    ([m, v]) => {
+      ;(v === 'families' ? famView : view)?.setHints(m)
+      ;(v === 'families' ? view : famView)?.setHints({})
+    },
+  )
   createEffect(lens, on => view?.setLens(on))
 
   const sheetKey = createMemo(() => {
@@ -281,10 +360,15 @@ export default function App() {
   const signOut = () => {
     logout()
     view?.destroy()
+    famView?.destroy()
     view = null
+    famView = null
     shownGraph = null
+    famShown = null
     setGraph(null)
     setFocus(null)
+    setAccess(false)
+    setPending(0)
     setLoggedIn(false)
   }
 
@@ -306,6 +390,9 @@ export default function App() {
           <Show when={graph()}>{g => <Search graph={g()} onPick={go} inputRef={el => (searchInput = el)} />}</Show>
           <button type="button" class="menu-toggle" aria-label="Menu" aria-expanded={menu() ? 'true' : 'false'} onClick={() => setMenu(v => !v)}>
             <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" /></svg>
+            <Show when={pending()}>
+              <span class="menu-dot" aria-label={`${pending()} waiting for access`} />
+            </Show>
           </button>
           <div class={{ 'bar-actions': true, open: menu() }} onClick={() => setMenu(false)}>
             <div class="view-switch" role="group" aria-label="View">
@@ -315,13 +402,28 @@ export default function App() {
               <button type="button" aria-pressed={mode() === 'list' ? 'true' : 'false'} title="List of everyone (V)" onClick={() => showView('list')}>
                 List
               </button>
+              <button type="button" aria-pressed={mode() === 'families' ? 'true' : 'false'} title="Families, folded (V)" onClick={() => showView('families')}>
+                Families
+              </button>
             </div>
-            <Show when={mode() === 'tree'}>
+            <Show when={mode() === 'tree' && !access()}>
               <button type="button" aria-pressed={lens() ? 'true' : 'false'} title="Highlight the selected person's bloodline (L)" onClick={() => setLens(v => !v)}>
                 Bloodline
               </button>
-              <button type="button" onClick={() => view?.recenter()}>
+            </Show>
+            <Show when={mode() !== 'list' && !access()}>
+              <button type="button" onClick={() => activeView()?.recenter()}>
                 Centre
+              </button>
+            </Show>
+            <Show when={canManageUsers()}>
+              <button type="button" class="access-toggle" aria-pressed={access() ? 'true' : 'false'} onClick={() => setAccess(v => !v)}>
+                Access
+                <Show when={pending()}>
+                  <span class="badge" aria-label={`${pending()} waiting`}>
+                    {pending()}
+                  </span>
+                </Show>
               </button>
             </Show>
             <button type="button" onClick={signOut}>
@@ -330,10 +432,31 @@ export default function App() {
           </div>
         </header>
 
-        <div class={{ stage: true, listing: mode() === 'list' }} onPointerDown={() => setMenu(false)}>
+        <div class={`stage mode-${mode()}`} onPointerDown={() => setMenu(false)}>
           <div class="tree-host" ref={host} />
+          <div class="tree-host fam-host" ref={famHost} />
           <Show when={mode() === 'list' && graph()}>
             {g => <PeopleList graph={g()} focus={focus()} onPick={go} />}
+          </Show>
+          <Show when={mode() === 'families' && graph()}>
+            <div class="family-bar">
+              <label for="family-root">Descendants of</label>
+              <select id="family-root" value={fam.root() ?? ''} onChange={e => fam.reroot(e.currentTarget.value)}>
+                <For each={fam.rootChoices()}>
+                  {h => (
+                    <option value={h}>
+                      {nameOf(h)} · {fam.descendants()(h)} descendants
+                    </option>
+                  )}
+                </For>
+              </select>
+              <button type="button" onClick={() => fam.openAll()} title="Unfold every branch">
+                Open all
+              </button>
+              <button type="button" onClick={() => fam.foldAll()} title="Fold everything except the way to the selected person">
+                Fold
+              </button>
+            </div>
           </Show>
           <Show when={error()}>
             <div class="stage-message" role="alert">
@@ -365,10 +488,10 @@ export default function App() {
           </nav>
 
           <div class="zoom" role="group" aria-label="Zoom">
-            <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => view?.zoomBy(1.25)}>
+            <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => activeView()?.zoomBy(1.25)}>
               <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 4v10M4 9h10" /></svg>
             </button>
-            <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => view?.zoomBy(0.8)}>
+            <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => activeView()?.zoomBy(0.8)}>
               <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 9h10" /></svg>
             </button>
           </div>
@@ -410,8 +533,10 @@ export default function App() {
                 <dd>Centre on the selected person</dd>
                 <dt><kbd>H</kbd></dt>
                 <dd>Back to the home person</dd>
+                <dt><kbd>Enter</kbd></dt>
+                <dd>In Families: fold or unfold the selected person's descendants</dd>
                 <dt><kbd>V</kbd></dt>
-                <dd>Switch between the tree and the list</dd>
+                <dd>Switch between the tree, the list and the families</dd>
               </dl>
               <p>The arrows on the cards show where each key goes. Relatives placed far away are linked by a label instead of a long line: click it to fly there.</p>
               <button type="button" onClick={() => setHelp(false)}>Close</button>
@@ -442,6 +567,19 @@ export default function App() {
             )}
           </Show>
         </div>
+
+        <Show when={access()}>
+          <Access
+            graph={graph()}
+            onGo={h => {
+              setAccess(false)
+              go(h)
+            }}
+            onClose={() => setAccess(false)}
+            onChanged={users => setPending(waiting(users).length)}
+            notify={notify}
+          />
+        </Show>
 
         <Show when={toast()}>
           <div class="toast" role="status">
