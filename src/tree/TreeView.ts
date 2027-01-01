@@ -128,7 +128,20 @@ export class TreeView {
   private pinch: { dist: number; zoom: number } | null = null
   private dragged = false
   private opts: TreeViewOptions
-  private resize = new ResizeObserver(() => this.kick())
+  private w = 0
+  private h = 0
+  private famBox = new Map<string, [number, number, number, number]>()
+  private laneOf = new Map<string, number>()
+  private famsDirty = true
+  private mapDirty = true
+  private mapCache = document.createElement('canvas')
+  private resize = new ResizeObserver(entries => {
+    const r = entries[entries.length - 1].contentRect
+    this.w = r.width
+    this.h = r.height
+    this.mapDirty = true
+    this.kick()
+  })
 
   constructor(root: HTMLElement, opts: TreeViewOptions) {
     this.root = root
@@ -227,6 +240,8 @@ export class TreeView {
     root.addEventListener('click', this.onClick)
     root.addEventListener('wheel', this.onWheel, { passive: false })
     root.addEventListener('dblclick', () => this.recenter())
+    this.w = root.clientWidth
+    this.h = root.clientHeight
     this.resize.observe(root)
 
     const fonts = ['700 18px "Cormorant Garamond"', '13px "Source Serif 4"'].map(f => document.fonts.load(f))
@@ -282,6 +297,8 @@ export class TreeView {
     this.minimap.style.aspectRatio = `${MINIMAP_W} / ${this.mapH}`
     this.redrawCards()
     this.collectFamilies()
+    this.famsDirty = true
+    this.mapDirty = true
     if (this.focus) this.setFocus(this.focus, true)
   }
 
@@ -342,6 +359,7 @@ export class TreeView {
   private applyLens() {
     this.lens = this.lensOn && this.graph && this.focus ? bloodline(this.graph, this.focus) : null
     for (const n of this.nodes.values()) n.visTo = this.lens && !this.lens.line.has(n.handle) ? DIM : 1
+    this.mapDirty = true
   }
 
   zoomBy(factor: number) {
@@ -354,7 +372,7 @@ export class TreeView {
   }
 
   private fitZoom() {
-    const w = this.root.clientWidth
+    const w = this.w
     return Math.min(1, Math.max(w < 600 ? 0.6 : 0.45, w / 1000))
   }
 
@@ -362,7 +380,7 @@ export class TreeView {
     const cx = -this.camX.v / this.zoom
     const cy = -this.camY.v / this.zoom
     const dist = Math.hypot(this.originX - cx, this.originY - cy)
-    const w = this.root.clientWidth
+    const w = this.w
     const z1 = this.flight ? this.flight.z1 : this.zoom
     if (!this.reduced.matches && (this.flight || dist * this.zoom > w * 1.2)) {
       const zMid = Math.max(MIN_ZOOM, Math.min(this.zoom, z1, (w * 0.7) / Math.max(dist, 1)))
@@ -426,6 +444,7 @@ export class TreeView {
   }
 
   private dropNode(n: Node) {
+    this.famsDirty = true
     n.button.remove()
     this.atlas.forget(n.handle)
     this.nodes.delete(n.handle)
@@ -445,6 +464,25 @@ export class TreeView {
         if (f) this.fams.push(f)
       }
     }
+    this.famBox.clear()
+    for (const f of this.fams) {
+      let box: [number, number, number, number] | undefined
+      for (const h of [f.father, f.mother, ...f.children.map(c => c.ref)]) {
+        const n = h ? this.nodes.get(h) : undefined
+        if (!n) continue
+        const x = n.x.to
+        const y = n.y.to
+        if (!box) box = [x, x, y, y]
+        else {
+          box[0] = Math.min(box[0], x)
+          box[1] = Math.max(box[1], x)
+          box[2] = Math.min(box[2], y)
+          box[3] = Math.max(box[3], y)
+        }
+      }
+      if (box) this.famBox.set(f.handle, box)
+    }
+    this.buildLines(true)
   }
 
   private kick() {
@@ -459,6 +497,7 @@ export class TreeView {
     this.last = now
     const snap = this.reduced.matches
     let moving = false
+    let nodesMoving = false
     for (const n of [...this.nodes.values()]) {
       if (snap) {
         n.x.v = n.x.to
@@ -479,6 +518,10 @@ export class TreeView {
       }
       if (n.opTo === 0 && n.op === 0) this.dropNode(n)
     }
+    if (moving) {
+      nodesMoving = true
+      this.mapDirty = true
+    }
     if (this.flight) {
       moving = this.fly(now) || moving
     } else if (snap) {
@@ -490,11 +533,14 @@ export class TreeView {
     }
     if (this.render()) moving = true
     if (moving) this.kick()
-    else this.collectFamilies()
+    else if (this.famsDirty && !nodesMoving) {
+      this.famsDirty = false
+      this.collectFamilies()
+    }
   }
 
   private offset() {
-    return { x: this.root.clientWidth / 2 + this.camX.v, y: this.root.clientHeight * 0.46 + this.camY.v }
+    return { x: this.w / 2 + this.camX.v, y: this.h * 0.46 + this.camY.v }
   }
 
   private rank(n: Node) {
@@ -507,8 +553,8 @@ export class TreeView {
   private render() {
     const gl = this.gl
     const dpr = Math.min(devicePixelRatio || 1, 3)
-    const w = this.root.clientWidth
-    const h = this.root.clientHeight
+    const w = this.w
+    const h = this.h
     const pw = Math.round(w * dpr)
     const ph = Math.round(h * dpr)
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
@@ -673,26 +719,35 @@ export class TreeView {
       c.width = MINIMAP_W * dpr
       c.height = this.mapH * dpr
     }
-    const ctx = c.getContext('2d')!
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, MINIMAP_W, this.mapH)
     const m = this.mapTransform()
-    const cw = Math.max(1.5, CARD_W * m.k)
-    const ch = Math.max(1.5, 70 * m.k)
-    let focus: Node | undefined
-    const lit: Node[] = []
-    ctx.fillStyle = this.lens ? '#cdbd98' : '#a8916c'
-    for (const n of this.nodes.values()) {
-      if (n.opTo !== 1) continue
-      if (n.handle === this.focus) focus = n
-      if (this.lens?.line.has(n.handle)) lit.push(n)
-      else ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
+    const cache = this.mapCache
+    if (this.mapDirty || cache.width !== c.width || cache.height !== c.height) {
+      this.mapDirty = false
+      cache.width = c.width
+      cache.height = c.height
+      const cc = cache.getContext('2d')!
+      cc.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const cw = Math.max(1.5, CARD_W * m.k)
+      const ch = Math.max(1.5, 70 * m.k)
+      const lit: Node[] = []
+      cc.fillStyle = this.lens ? '#cdbd98' : '#a8916c'
+      for (const n of this.nodes.values()) {
+        if (n.opTo !== 1) continue
+        if (this.lens?.line.has(n.handle)) lit.push(n)
+        else cc.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
+      }
+      cc.fillStyle = '#6f8f6a'
+      for (const n of lit) cc.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
     }
-    ctx.fillStyle = '#6f8f6a'
-    for (const n of lit) ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
+    const ctx = c.getContext('2d')!
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, c.width, c.height)
+    ctx.drawImage(cache, 0, 0)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const focus = this.focus ? this.nodes.get(this.focus) : undefined
     const off = this.offset()
-    const w = this.root.clientWidth
-    const h = this.root.clientHeight
+    const w = this.w
+    const h = this.h
     const vx = m.ox + (-off.x / this.zoom) * m.k
     const vy = m.oy + (-off.y / this.zoom) * m.k
     ctx.strokeStyle = '#2f5d50'
@@ -708,7 +763,7 @@ export class TreeView {
     }
   }
 
-  private buildLines() {
+  private buildLines(laneOnly = false) {
     let count = 0
     const later: [number, number, number, number, number, boolean][] = []
     const push = (ax: number, ay: number, bx: number, by: number, op: number, dashed: boolean, lit = false) => {
@@ -719,6 +774,7 @@ export class TreeView {
       emit(ax, ay, bx, by, op, dashed, false)
     }
     const emit = (ax: number, ay: number, bx: number, by: number, op: number, dashed: boolean, lit: boolean) => {
+      if (laneOnly) return
       if (this.lineData.length < (count + 1) * LINE_FLOATS) {
         const next = new Float32Array(this.lineData.length * 2)
         next.set(this.lineData)
@@ -747,11 +803,21 @@ export class TreeView {
     }
     const live = (h: string | null) => {
       const n = h ? this.nodes.get(h) : undefined
-      return n && n.op > 0.001 ? n : undefined
+      return n && (laneOnly ? n.opTo === 1 : n.op > 0.001) ? n : undefined
     }
     const bottom = (n: Node) => n.y.v + (n.h / 2) * n.scale.v
     const groups: { f: Family; lit: (k: string) => boolean; jx: number; jy: number; jop: number; kids: { n: Node; adopted: boolean; top: number }[]; lo: number; hi: number; row: number }[] = []
+    const off = this.offset()
+    const margin = 300
+    const vx0 = -off.x / this.zoom - margin
+    const vx1 = (this.w - off.x) / this.zoom + margin
+    const vy0 = -off.y / this.zoom - margin
+    const vy1 = (this.h - off.y) / this.zoom + margin
     for (const f of this.fams) {
+      if (!laneOnly) {
+        const box = this.famBox.get(f.handle)
+        if (box && (box[1] < vx0 || box[0] > vx1 || box[3] < vy0 || box[2] > vy1)) continue
+      }
       const ps = [live(f.father), live(f.mother)].filter((n): n is Node => !!n)
       if (!ps.length) continue
       const parentBlood = ps.some(p => blood?.has(p.handle))
@@ -818,14 +884,22 @@ export class TreeView {
       const xs = [jx, ...kids.map(k => k.n.x.v)]
       groups.push({ f, lit: k => parentBlood && !!blood?.has(k), jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
     }
-    groups.sort((a, b) => a.row - b.row || a.lo - b.lo)
-    const lanes = new Map<number, number[]>()
+    if (laneOnly) {
+      groups.sort((a, b) => a.row - b.row || a.lo - b.lo)
+      const lanes = new Map<number, number[]>()
+      this.laneOf.clear()
+      for (const gr of groups) {
+        const ends = lanes.get(gr.row) ?? []
+        let lane = ends.findIndex(end => end < gr.lo - 12)
+        if (lane < 0) lane = ends.length
+        ends[lane] = gr.hi
+        lanes.set(gr.row, ends)
+        this.laneOf.set(gr.f.handle, lane)
+      }
+      return 0
+    }
     for (const gr of groups) {
-      const ends = lanes.get(gr.row) ?? []
-      let lane = ends.findIndex(end => end < gr.lo - 12)
-      if (lane < 0) lane = ends.length
-      ends[lane] = gr.hi
-      lanes.set(gr.row, ends)
+      const lane = this.laneOf.get(gr.f.handle) ?? 0
       const highest = Math.min(...gr.kids.map(k => k.top))
       let bus = highest - 18 - (lane % 6) * 9
       if (bus < gr.jy + 12) bus = (gr.jy + highest) / 2
@@ -937,8 +1011,8 @@ export class TreeView {
     const wx = (cx - rect.left - off.x) / this.zoom
     const wy = (cy - rect.top - off.y) / this.zoom
     this.zoom = next
-    this.camX.v = cx - rect.left - this.root.clientWidth / 2 - wx * next
-    this.camY.v = cy - rect.top - this.root.clientHeight * 0.46 - wy * next
+    this.camX.v = cx - rect.left - this.w / 2 - wx * next
+    this.camY.v = cy - rect.top - this.h * 0.46 - wy * next
     this.camX.to = this.camX.v
     this.camY.to = this.camY.v
     this.kick()

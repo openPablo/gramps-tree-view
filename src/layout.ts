@@ -25,15 +25,16 @@ const memberOffset = (u: Unit, i: number) => i * (CARD_W + COUPLE_GAP) - (unitWi
 export function treeLayout(g: Graph): Map<string, Point> {
   const gen = new Map<string, number>()
   const components: string[][] = []
-  const ids = [...g.people.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+  const coll = new Intl.Collator(undefined, { numeric: true })
+  const ids = [...g.people.values()].sort((a, b) => coll.compare(a.id, b.id))
 
   for (const seed of ids) {
     if (gen.has(seed.handle)) continue
     const comp: string[] = []
     gen.set(seed.handle, 0)
     const queue = [seed.handle]
-    while (queue.length) {
-      const h = queue.shift()!
+    for (let qi = 0; qi < queue.length; qi++) {
+      const h = queue[qi]
       comp.push(h)
       const p = g.people.get(h)!
       const gh = gen.get(h)!
@@ -224,30 +225,54 @@ function layoutComponent(g: Graph, comp: string[], gen: Map<string, number>) {
     return rel
   }
 
+  const firstEndAfter = (list: [number, number][], x: number) => {
+    let lo = 0, hi = list.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][1] > x) hi = mid; else lo = mid + 1 }
+    return lo
+  }
   const fits = (rel: Map<Unit, number>, shift: number) => {
     for (const [u, x] of rel) {
       const lo = x + shift - unitWidth(u) / 2
       const hi = x + shift + unitWidth(u) / 2
-      for (const [a, b] of rows.get(u.gen) ?? []) if (lo < b + GROUP_GAP - 1 && hi > a - GROUP_GAP + 1) return false
+      const list = rows.get(u.gen)
+      if (!list) continue
+      for (let i = firstEndAfter(list, lo - GROUP_GAP + 1); i < list.length && list[i][0] < hi + GROUP_GAP - 1; i++) return false
     }
     return true
+  }
+  const push = (rel: Map<Unit, number>, shift: number, dir: number) => {
+    let need = 0
+    for (const [u, x] of rel) {
+      const lo = x + shift - unitWidth(u) / 2
+      const hi = x + shift + unitWidth(u) / 2
+      const list = rows.get(u.gen)
+      if (!list) continue
+      for (let i = firstEndAfter(list, lo - GROUP_GAP + 1); i < list.length && list[i][0] < hi + GROUP_GAP - 1; i++) {
+        const [a, b] = list[i]
+        need = Math.max(need, dir > 0 ? b + GROUP_GAP - lo : hi - (a - GROUP_GAP))
+      }
+    }
+    return need
+  }
+  const slide = (rel: Map<Unit, number>, want: number, dir: number) => {
+    let s = want
+    for (let n; (n = push(rel, s, dir)) > 0; ) s += dir * n
+    return s
   }
   const commit = (rel: Map<Unit, number>, want: number) => {
     let best = want
     if (!fits(rel, want)) {
-      const candidates: number[] = []
-      for (const [u, x] of rel) {
-        for (const [a, b] of rows.get(u.gen) ?? []) {
-          candidates.push(b + GROUP_GAP - (x - unitWidth(u) / 2), a - GROUP_GAP - (x + unitWidth(u) / 2))
-        }
-      }
-      candidates.sort((p, q) => Math.abs(p - want) - Math.abs(q - want))
-      best = candidates.find(c => fits(rel, c)) ?? want
+      const r = slide(rel, want, 1)
+      const l = slide(rel, want, -1)
+      best = Math.abs(r - want) <= Math.abs(l - want) ? r : l
     }
     for (const [u, x] of rel) {
       placed.set(u, x + best)
       const list = rows.get(u.gen) ?? []
-      list.push([x + best - unitWidth(u) / 2, x + best + unitWidth(u) / 2])
+      const iv: [number, number] = [x + best - unitWidth(u) / 2, x + best + unitWidth(u) / 2]
+      let lo = 0, hi = list.length
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][0] < iv[0]) lo = mid + 1; else hi = mid }
+      list.splice(lo, 0, iv)
       rows.set(u.gen, list)
     }
   }
