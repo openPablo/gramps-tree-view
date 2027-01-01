@@ -21,6 +21,8 @@ export type Direction = keyof typeof HINT_GLYPH
 
 const PORTAL_DIST = 1500
 const DIM = 0.3
+const FAINT = 0.22
+const PORTAL_ZOOM = 0.55
 
 interface Portal {
   key: string
@@ -613,8 +615,8 @@ export class TreeView {
 
   private placePortals(off: { x: number; y: number }, w: number, h: number) {
     const used = new Set<string>()
-    if (this.zoom >= TEXT_ZOOM) {
-      const k = Math.min(1, Math.max(0.7, this.zoom))
+    if (this.zoom >= PORTAL_ZOOM) {
+      const k = Math.min(1, Math.max(0.8, this.zoom))
       for (const p of this.portals) {
         const x = off.x + p.x * this.zoom
         const y = off.y + p.y * this.zoom
@@ -764,6 +766,7 @@ export class TreeView {
         const ax = a.x.v + (CARD_W / 2) * a.scale.v
         const bx = b.x.v - (CARD_W / 2) * b.scale.v
         if (bx - ax > PORTAL_DIST) {
+          push(ax, a.y.v, bx, b.y.v, Math.min(alpha(a), alpha(b)) * FAINT, true, !!line?.has(a.handle) && !!line?.has(b.handle) && (!!blood?.has(a.handle) || !!blood?.has(b.handle)))
           portals.push({ key: `r:${a.handle}:${b.handle}`, x: ax + 10, y: a.y.v, text: `→ ${name(b.handle)}`, target: b.handle, align: 'left', op: alpha(a) })
           portals.push({ key: `l:${b.handle}:${a.handle}`, x: bx - 10, y: b.y.v, text: `← ${name(a.handle)}`, target: a.handle, align: 'right', op: alpha(b) })
           const mean = allKids.length ? allKids.reduce((t, k) => t + k.n.x.v, 0) / allKids.length : a.x.v
@@ -794,6 +797,7 @@ export class TreeView {
         const lit = parentBlood && !!blood?.has(k.n.handle)
         const op = Math.min(jop, alpha(k.n))
         push(k.n.x.v, k.top, k.n.x.v, k.top - 12, op, k.adopted, lit)
+        polyline(elbow(jx, jy, Math.max(jy + 40, k.top - 64), k.n.x.v, k.top - 12), op * FAINT, k.adopted, lit)
         portals.push({ key: `u:${k.n.handle}:${f.handle}`, x: k.n.x.v, y: k.top - 12, text: `↑ ${ps.map(p => name(p.handle)).join(' & ')}`, target: from.handle, align: 'center', above: true, op })
       }
       if (far.length) {
