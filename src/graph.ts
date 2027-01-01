@@ -236,3 +236,28 @@ export function rowMates(g: Graph, handle: string): string[] {
   }
   return [...out]
 }
+
+export function bloodline(g: Graph, handle: string) {
+  const blood = new Set<string>([handle])
+  const up = [handle]
+  while (up.length) {
+    for (const p of parents(g, up.pop()!)) {
+      if (!blood.has(p)) {
+        blood.add(p)
+        up.push(p)
+      }
+    }
+  }
+  const down = [handle]
+  while (down.length) {
+    for (const c of children(g, down.pop()!)) {
+      if (!blood.has(c)) {
+        blood.add(c)
+        down.push(c)
+      }
+    }
+  }
+  const line = new Set(blood)
+  for (const h of blood) for (const p of partners(g, h)) line.add(p)
+  return { blood, line }
+}

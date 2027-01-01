@@ -1,4 +1,4 @@
-import { type Family, fullName, type Graph, lifespan } from '../graph'
+import { bloodline, type Family, fullName, type Graph, lifespan } from '../graph'
 import { CARD_W, type Point } from '../layout'
 import { CardAtlas } from './atlas'
 import { CARD_FS, CARD_VS, LINE_FS, LINE_VS } from './shaders'
@@ -18,6 +18,20 @@ const MINIMAP_MIN_H = 64
 const HINT_GLYPH = { up: '↑', down: '↓', left: '←', right: '→' } as const
 
 export type Direction = keyof typeof HINT_GLYPH
+
+const PORTAL_DIST = 1500
+const DIM = 0.3
+
+interface Portal {
+  key: string
+  x: number
+  y: number
+  text: string
+  target: string
+  align: 'left' | 'center' | 'right'
+  above?: boolean
+  op: number
+}
 
 interface Spring {
   v: number
@@ -57,6 +71,8 @@ interface Node {
   scale: Spring
   op: number
   opTo: number
+  vis: number
+  visTo: number
   h: number
   tilt: number
   button: HTMLButtonElement
@@ -96,6 +112,11 @@ export class TreeView {
   private mapH = MINIMAP_MAX_H
   private hints = new Map<Direction, { handle: string; el: HTMLSpanElement }>()
   private hintLayer: HTMLDivElement
+  private portalLayer: HTMLDivElement
+  private portals: Portal[] = []
+  private portalEls = new Map<string, HTMLButtonElement>()
+  private lens: { blood: Set<string>; line: Set<string> } | null = null
+  private lensOn = true
   private mapDrag = false
   private flight: { t0: number; x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; zMid: number } | null = null
   private frame = 0
@@ -124,7 +145,10 @@ export class TreeView {
     this.hintLayer = document.createElement('div')
     this.hintLayer.className = 'tree-hints'
     this.hintLayer.setAttribute('aria-hidden', 'true')
-    root.append(this.canvas, this.hintLayer, this.a11y, this.minimap)
+    this.portalLayer = document.createElement('div')
+    this.portalLayer.className = 'tree-portals'
+    this.portalLayer.setAttribute('aria-hidden', 'true')
+    root.append(this.canvas, this.portalLayer, this.hintLayer, this.a11y, this.minimap)
     const mapTo = (e: PointerEvent) => {
       const r = this.minimap.getBoundingClientRect()
       const m = this.mapTransform()
@@ -214,6 +238,7 @@ export class TreeView {
     this.a11y.remove()
     this.minimap.remove()
     this.hintLayer.remove()
+    this.portalLayer.remove()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 
@@ -263,6 +288,7 @@ export class TreeView {
     const first = this.focus === null
     this.focus = handle
     for (const n of this.nodes.values()) n.button.setAttribute('aria-current', n.handle === handle ? 'true' : 'false')
+    this.applyLens()
     const n = this.nodes.get(handle)
     if (n) {
       this.originX = n.x.to
@@ -303,6 +329,17 @@ export class TreeView {
     this.kick()
   }
 
+  setLens(on: boolean) {
+    this.lensOn = on
+    this.applyLens()
+    this.kick()
+  }
+
+  private applyLens() {
+    this.lens = this.lensOn && this.graph && this.focus ? bloodline(this.graph, this.focus) : null
+    for (const n of this.nodes.values()) n.visTo = this.lens && !this.lens.line.has(n.handle) ? DIM : 1
+  }
+
   zoomBy(factor: number) {
     const r = this.root.getBoundingClientRect()
     this.setZoom(this.zoom * factor, r.left + r.width / 2, r.top + r.height * 0.46)
@@ -321,9 +358,10 @@ export class TreeView {
     const cy = -this.camY.v / this.zoom
     const dist = Math.hypot(this.originX - cx, this.originY - cy)
     const w = this.root.clientWidth
-    if (!this.reduced.matches && dist * this.zoom > w * 1.2) {
-      const zMid = Math.max(MIN_ZOOM, Math.min(this.zoom, (w * 0.7) / dist))
-      this.flight = { t0: performance.now(), x0: cx, y0: cy, z0: this.zoom, x1: this.originX, y1: this.originY, z1: this.zoom, zMid }
+    const z1 = this.flight ? this.flight.z1 : this.zoom
+    if (!this.reduced.matches && (this.flight || dist * this.zoom > w * 1.2)) {
+      const zMid = Math.max(MIN_ZOOM, Math.min(this.zoom, z1, (w * 0.7) / Math.max(dist, 1)))
+      this.flight = { t0: performance.now(), x0: cx, y0: cy, z0: this.zoom, x1: this.originX, y1: this.originY, z1, zMid }
       return
     }
     this.flight = null
@@ -372,6 +410,8 @@ export class TreeView {
       scale: spring(1),
       op: 0,
       opTo: 1,
+      vis: this.lens && !this.lens.line.has(h) ? DIM : 1,
+      visTo: this.lens && !this.lens.line.has(h) ? DIM : 1,
       h: this.atlas.height(h),
       tilt: tiltFor(h),
       button,
@@ -420,6 +460,7 @@ export class TreeView {
         n.y.v = n.y.to
         n.scale.v = n.scale.to
         n.op = n.opTo
+        n.vis = n.visTo
       } else {
         moving = step(n.x, dt) || moving
         moving = step(n.y, dt) || moving
@@ -427,6 +468,9 @@ export class TreeView {
         const op = fade(n.op, n.opTo, dt)
         if (op !== n.op) moving = true
         n.op = op
+        const vis = fade(n.vis, n.visTo, dt * 0.6)
+        if (vis !== n.vis) moving = true
+        n.vis = vis
       }
       if (n.opTo === 0 && n.op === 0) this.dropNode(n)
     }
@@ -451,7 +495,7 @@ export class TreeView {
   private rank(n: Node) {
     if (n.handle === this.focus) return 3
     if (n.handle === this.hover) return 2
-    return n.opTo === 1 ? 1 : 0
+    return n.opTo === 1 ? n.vis : 0
   }
 
   /** Returns true when another frame is needed (atlas was full). */
@@ -500,7 +544,7 @@ export class TreeView {
       cards[o + 2] = CARD_W
       cards[o + 3] = n.h
       cards[o + 4] = n.scale.v
-      cards[o + 5] = n.op
+      cards[o + 5] = n.op * n.vis
       cards[o + 6] = isFocus ? 0 : n.tilt
       cards[o + 7] = isFocus ? 1 : n.handle === this.hover ? 2 : 0
       cards[o + 8] = slot.u0
@@ -542,6 +586,7 @@ export class TreeView {
     gl.bindVertexArray(null)
     this.drawMinimap()
     this.placeHints(off, w, h)
+    this.placePortals(off, w, h)
     return again
   }
 
@@ -566,6 +611,47 @@ export class TreeView {
     }
   }
 
+  private placePortals(off: { x: number; y: number }, w: number, h: number) {
+    const used = new Set<string>()
+    if (this.zoom >= TEXT_ZOOM) {
+      const k = Math.min(1, Math.max(0.7, this.zoom))
+      for (const p of this.portals) {
+        const x = off.x + p.x * this.zoom
+        const y = off.y + p.y * this.zoom
+        if (x < -400 || x > w + 400 || y < -40 || y > h + 40) continue
+        used.add(p.key)
+        let el = this.portalEls.get(p.key)
+        if (!el) {
+          el = document.createElement('button')
+          el.type = 'button'
+          el.tabIndex = -1
+          el.className = 'tree-portal'
+          el.addEventListener('pointerdown', e => e.stopPropagation())
+          this.portalLayer.append(el)
+          this.portalEls.set(p.key, el)
+        }
+        if (el.textContent !== p.text) el.textContent = p.text
+        const target = p.target
+        el.onclick = e => {
+          e.stopPropagation()
+          this.opts.onSelect(target)
+        }
+        const shift = p.align === 'center' ? '-50%' : p.align === 'right' ? '-100%' : '0'
+        el.classList.toggle('above', !!p.above)
+        if (p.above) el.style.maxWidth = `${((CARD_W + 20) * this.zoom) / k}px`
+        el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(${shift}, ${p.above ? '-100%' : '-50%'}) scale(${k.toFixed(3)})`
+        el.style.transformOrigin = `${p.align === 'center' ? 'center' : p.align} ${p.above ? 'bottom' : 'center'}`
+        el.style.opacity = String(Math.max(p.op, 0.45))
+      }
+    }
+    for (const [key, el] of this.portalEls) {
+      if (!used.has(key)) {
+        el.remove()
+        this.portalEls.delete(key)
+      }
+    }
+  }
+
   private mapTransform() {
     const b = this.bounds
     const bw = Math.max(1, b.maxX - b.minX)
@@ -587,13 +673,17 @@ export class TreeView {
     const m = this.mapTransform()
     const cw = Math.max(1.5, CARD_W * m.k)
     const ch = Math.max(1.5, 70 * m.k)
-    ctx.fillStyle = '#a8916c'
     let focus: Node | undefined
+    const lit: Node[] = []
+    ctx.fillStyle = this.lens ? '#cdbd98' : '#a8916c'
     for (const n of this.nodes.values()) {
       if (n.opTo !== 1) continue
       if (n.handle === this.focus) focus = n
-      ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
+      if (this.lens?.line.has(n.handle)) lit.push(n)
+      else ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
     }
+    ctx.fillStyle = '#6f8f6a'
+    for (const n of lit) ctx.fillRect(m.ox + n.x.v * m.k - cw / 2, m.oy + n.y.v * m.k - ch / 2, cw, ch)
     const off = this.offset()
     const w = this.root.clientWidth
     const h = this.root.clientHeight
@@ -641,41 +731,84 @@ export class TreeView {
     const polyline = (pts: number[], op: number, dashed: boolean, lit: boolean) => {
       for (let i = 0; i + 3 < pts.length; i += 2) push(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], op, dashed, lit)
     }
-    const focus = this.focus
+    const blood = this.lens?.blood
+    const line = this.lens?.line
+    const portals: Portal[] = []
+    const alpha = (n: Node) => n.op * n.vis
+    const name = (h: string) => {
+      const p = this.graph?.people.get(h)
+      return p ? fullName(p) : ''
+    }
     const live = (h: string | null) => {
       const n = h ? this.nodes.get(h) : undefined
       return n && n.op > 0.001 ? n : undefined
     }
-    const groups: { f: Family; lit: boolean; jx: number; jy: number; jop: number; kids: { n: Node; adopted: boolean; top: number }[]; lo: number; hi: number; row: number }[] = []
+    const bottom = (n: Node) => n.y.v + (n.h / 2) * n.scale.v
+    const groups: { f: Family; lit: (k: string) => boolean; jx: number; jy: number; jop: number; kids: { n: Node; adopted: boolean; top: number }[]; lo: number; hi: number; row: number }[] = []
     for (const f of this.fams) {
       const ps = [live(f.father), live(f.mother)].filter((n): n is Node => !!n)
       if (!ps.length) continue
+      const parentBlood = ps.some(p => blood?.has(p.handle))
+      const allKids: { n: Node; adopted: boolean; top: number }[] = []
+      for (const c of f.children) {
+        const n = live(c.ref)
+        if (!n || n.y.v <= ps[0].y.v + 24) continue
+        allKids.push({ n, adopted: c.frel !== 'Birth' && c.mrel !== 'Birth', top: n.y.v - (n.h / 2) * n.scale.v })
+      }
       let jx: number
       let jy: number
       let jop: number
+      let from = ps[0]
       if (ps.length === 2 && Math.abs(ps[0].y.v - ps[1].y.v) < 24) {
         const [a, b] = ps[0].x.v < ps[1].x.v ? ps : [ps[1], ps[0]]
         const ax = a.x.v + (CARD_W / 2) * a.scale.v
         const bx = b.x.v - (CARD_W / 2) * b.scale.v
-        jx = (ax + bx) / 2
-        jy = (a.y.v + b.y.v) / 2
-        jop = Math.min(a.op, b.op)
-        if (bx > ax) push(ax, jy, bx, jy, jop, false, a.handle === focus || b.handle === focus)
+        if (bx - ax > PORTAL_DIST) {
+          portals.push({ key: `r:${a.handle}:${b.handle}`, x: ax + 10, y: a.y.v, text: `→ ${name(b.handle)}`, target: b.handle, align: 'left', op: alpha(a) })
+          portals.push({ key: `l:${b.handle}:${a.handle}`, x: bx - 10, y: b.y.v, text: `← ${name(a.handle)}`, target: a.handle, align: 'right', op: alpha(b) })
+          const mean = allKids.length ? allKids.reduce((t, k) => t + k.n.x.v, 0) / allKids.length : a.x.v
+          from = Math.abs(a.x.v - mean) <= Math.abs(b.x.v - mean) ? a : b
+          jx = from.x.v
+          jy = bottom(from)
+          jop = alpha(from)
+        } else {
+          jx = (ax + bx) / 2
+          jy = (a.y.v + b.y.v) / 2
+          jop = Math.min(alpha(a), alpha(b))
+          const lit = !!line?.has(a.handle) && !!line?.has(b.handle) && (!!blood?.has(a.handle) || !!blood?.has(b.handle))
+          if (bx > ax) push(ax, jy, bx, jy, jop, false, lit)
+        }
       } else {
-        const a = ps[0]
-        jx = a.x.v
-        jy = a.y.v + (a.h / 2) * a.scale.v
-        jop = a.op
+        jx = from.x.v
+        jy = bottom(from)
+        jop = alpha(from)
       }
-      const kids: { n: Node; adopted: boolean; top: number }[] = []
-      for (const c of f.children) {
-        const n = live(c.ref)
-        if (!n || n.y.v <= jy + 8) continue
-        kids.push({ n, adopted: c.frel !== 'Birth' && c.mrel !== 'Birth', top: n.y.v - (n.h / 2) * n.scale.v })
+      const kids: typeof allKids = []
+      const far: typeof allKids = []
+      for (const k of allKids) {
+        if (Math.abs(k.n.x.v - jx) <= PORTAL_DIST) {
+          kids.push(k)
+          continue
+        }
+        far.push(k)
+        const lit = parentBlood && !!blood?.has(k.n.handle)
+        const op = Math.min(jop, alpha(k.n))
+        push(k.n.x.v, k.top, k.n.x.v, k.top - 12, op, k.adopted, lit)
+        portals.push({ key: `u:${k.n.handle}:${f.handle}`, x: k.n.x.v, y: k.top - 12, text: `↑ ${ps.map(p => name(p.handle)).join(' & ')}`, target: from.handle, align: 'center', above: true, op })
+      }
+      if (far.length) {
+        const lit = parentBlood && far.some(k => blood?.has(k.n.handle))
+        const op = Math.max(...far.map(k => Math.min(jop, alpha(k.n))))
+        const cy = Math.max(...ps.map(bottom)) + 24
+        push(jx, jy, jx, cy - 12, op, false, lit)
+        const more = kids.length ? ' more' : ''
+        const text = far.length === 1 ? `↓ ${name(far[0].n.handle)}` : `↓ ${far.length}${more} children`
+        const target = (lit ? far.find(k => blood?.has(k.n.handle)) : undefined) ?? far[0]
+        portals.push({ key: `d:${f.handle}`, x: jx, y: cy, text, target: target.n.handle, align: 'center', op })
       }
       if (!kids.length) continue
       const xs = [jx, ...kids.map(k => k.n.x.v)]
-      groups.push({ f, lit: f.father === focus || f.mother === focus, jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
+      groups.push({ f, lit: k => parentBlood && !!blood?.has(k), jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
     }
     groups.sort((a, b) => a.row - b.row || a.lo - b.lo)
     const lanes = new Map<number, number[]>()
@@ -688,8 +821,9 @@ export class TreeView {
       const highest = Math.min(...gr.kids.map(k => k.top))
       let bus = highest - 18 - (lane % 6) * 9
       if (bus < gr.jy + 12) bus = (gr.jy + highest) / 2
-      for (const k of gr.kids) polyline(elbow(gr.jx, gr.jy, bus, k.n.x.v, k.top), Math.min(gr.jop, k.n.op), k.adopted, gr.lit || k.n.handle === focus)
+      for (const k of gr.kids) polyline(elbow(gr.jx, gr.jy, bus, k.n.x.v, k.top), Math.min(gr.jop, alpha(k.n)), k.adopted, gr.lit(k.n.handle))
     }
+    this.portals = portals
     for (const l of later) emit(...l, true)
     return count
   }

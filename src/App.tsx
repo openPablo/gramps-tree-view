@@ -28,6 +28,7 @@ export default function App() {
   const [error, setError] = createSignal('')
   const [toast, setToast] = createSignal('')
   const [help, setHelp] = createSignal(false)
+  const [lens, setLens] = createSignal(true)
   const [home, setHome] = createSignal<string | null>(null)
   let host!: HTMLDivElement
   let view: TreeView | null = null
@@ -175,6 +176,7 @@ export default function App() {
         '=': () => view?.zoomBy(1.25),
         '-': () => view?.zoomBy(0.8),
         c: () => view?.recenter(),
+        l: () => setLens(v => !v),
         h: () => {
           const h = home()
           if (h) go(h)
@@ -221,6 +223,7 @@ export default function App() {
   )
 
   createEffect(moves, m => view?.setHints(m))
+  createEffect(lens, on => view?.setLens(on))
 
   const sheetKey = createMemo(() => {
     const f = focus()
@@ -255,6 +258,9 @@ export default function App() {
           </div>
           <Show when={graph()}>{g => <Search graph={g()} onPick={go} inputRef={el => (searchInput = el)} />}</Show>
           <div class="bar-actions">
+            <button type="button" aria-pressed={lens() ? 'true' : 'false'} title="Highlight the selected person's bloodline (L)" onClick={() => setLens(v => !v)}>
+              Bloodline
+            </button>
             <button type="button" onClick={() => view?.recenter()}>
               Centre
             </button>
@@ -335,12 +341,14 @@ export default function App() {
                 <dd>Search</dd>
                 <dt><kbd>+</kbd> <kbd>−</kbd></dt>
                 <dd>Zoom</dd>
+                <dt><kbd>L</kbd></dt>
+                <dd>Highlight the bloodline: ancestors, descendants and their partners</dd>
                 <dt><kbd>C</kbd></dt>
                 <dd>Centre on the selected person</dd>
                 <dt><kbd>H</kbd></dt>
                 <dd>Back to the home person</dd>
               </dl>
-              <p>The arrows on the cards show where each key goes.</p>
+              <p>The arrows on the cards show where each key goes. Relatives placed far away are linked by a label instead of a long line: click it to fly there.</p>
               <button type="button" onClick={() => setHelp(false)}>Close</button>
             </div>
           </Show>

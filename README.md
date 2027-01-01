@@ -6,6 +6,11 @@ A fast, visual frontend for [Gramps Web](https://www.grampsweb.org/). It talks t
 - **Tree explorer**: the whole tree is laid out once, with every person in a fixed place, and drawn
   with WebGL so hundreds of people stay smooth. Selecting someone only moves the camera; long jumps
   zoom out, fly over and zoom back in. A minimap shows where you are.
+- **Bloodline**: the selected person's ancestors, descendants and their partners stay bright and
+  their lines turn green; the rest of the tree fades (toggle with `L`). The minimap shows where the
+  bloodline sits.
+- **Portals**: a parent, child or partner placed far away is linked by a label ("↑ Joseph … &
+  Maria …", "↓ 5 children") instead of a line across the map; click it to fly there.
 - **Keyboard**: ↑ ↓ go to a parent or child, ← → move along the row through partners, brothers and
   sisters, and going back retraces your steps. Small arrows on the cards show where each key goes,
   and the selected person's family lines are highlighted. `/` searches, `+` `−` zoom, `C` centres,
