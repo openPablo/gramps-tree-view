@@ -1,69 +1,82 @@
-# Stamboom
+# Gramps Tree View
 
-A fast, visual frontend for [Gramps Web](https://www.grampsweb.org/). It talks to an existing
-[gramps-web-api](https://github.com/gramps-project/gramps-web-api) server and does not replace it.
+A different frontend for [Gramps Web](https://www.grampsweb.org/). It uses your existing Gramps Web
+server for data and logins, and replaces only the part you look at: a family tree you can move
+through quickly, even with thousands of people.
 
-- **Tree explorer**: the whole tree is laid out once, with every person in a fixed place, and drawn
-  with WebGL so hundreds of people stay smooth. Selecting someone only moves the camera; long jumps
-  zoom out, fly over and zoom back in. A minimap shows where you are.
-- **Bloodline**: the selected person's ancestors, descendants and their partners stay bright and
-  their lines turn green; the rest of the tree fades (toggle with `L`). The minimap shows where the
-  bloodline sits.
-- **Portals**: a parent, child or partner placed far away is linked by a label ("↑ Joseph … &
-  Maria …", "↓ 5 children") instead of a line across the map; click it to fly there.
-- **Keyboard**: ↑ ↓ go to a parent or child, ← → move along the row through partners, brothers and
-  sisters, and going back retraces your steps. Small arrows on the cards show where each key goes,
-  and the selected person's family lines are highlighted. `/` searches, `+` `−` zoom, `C` centres,
-  `H` returns to the home person, and `?` lists the shortcuts.
-- **Person sheet**: life events, family, notes and photos beside the tree.
-- **Editing**: change names, sex, and birth and death dates and places; add a parent, partner or child.
+![The tree with a person selected](docs/desktop.png)
 
-## How it works
+## What it does
 
-The whole family graph (people and families, a few fields each) is loaded once and cached in
-IndexedDB, revalidated with ETags. Moving through the tree never waits on the network. Person
-details load when a sheet opens and are prefetched on hover.
+- Shows the whole tree at once. Everyone keeps a fixed place, so clicking someone moves the view,
+  not the people.
+- Arrow keys walk the family: up to a parent, down to a child, left and right to partners and
+  siblings. Going back takes you the way you came.
+- Highlights the selected person's ancestors and descendants and fades the rest.
+- Relatives who end up far apart on the map get a label you can click instead of a long line.
+- A side panel with life events, family, notes and photos. Names, dates and places can be edited,
+  and parents, partners and children added, with the same permissions as Gramps Web.
+- Sign in with a Gramps Web account or with Google (or any OIDC provider your server has set up).
+- Works on phones: tap people, pinch to zoom, pull up the panel for details.
 
-| Part | Where |
-| --- | --- |
-| API client, login, token refresh | `src/api.ts` |
-| Graph loading and queries | `src/graph.ts` |
-| Whole-tree layout (generations, tidy trees) | `src/layout.ts` |
-| WebGL2 renderer: springs, pan and zoom, connectors | `src/tree/TreeView.ts`, `src/tree/shaders.ts` |
-| Card texture atlas (names, portraits) | `src/tree/atlas.ts` |
-| Saving edits | `src/edit.ts`, `src/dates.ts` |
-| UI (SolidJS 2) | `src/App.tsx`, `src/components/` |
+<img src="docs/phone.png" alt="The same tree on a phone" width="260">
+
+The tree is drawn with WebGL and stays at 60 fps with 20,000 people on a laptop.
+
+## Run it
+
+Build the image and run it next to your Gramps Web server:
+
+```sh
+docker build -t gramps-tree-view .
+docker run -p 8080:80 -e API_UPSTREAM=http://your-gramps-web:5000 gramps-tree-view
+```
+
+Open http://localhost:8080 and sign in with your Gramps Web account.
+
+The container serves the app and forwards `/api/` to `API_UPSTREAM`. Serving both from the same
+address avoids CORS and is needed for OIDC sign-in. To use Google sign-in, set
+`GRAMPSWEB_BASE_URL` on the Gramps Web server to the address people use to open this app.
+
+Settings:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `API_UPSTREAM` | `http://grampsweb:80` | Where the Gramps Web API runs |
+| `HOME_PERSON` | empty | Gramps ID of the person shown first, for example `I0001`. Without it the tree's home person is used. |
+
+Visitors who come back start at the last person they looked at.
 
 ## Develop
 
-You need Node 22+ and a Gramps Web API to talk to. A throwaway local one with podman or docker:
+You need Node 22 or newer and a Gramps Web API. A throwaway local one:
 
 ```sh
-podman run -d --name stamboom-dev-api -p 127.0.0.1:5055:5000 \
-  -e GRAMPSWEB_TREE=Stamboom -e GRAMPSWEB_SECRET_KEY=dev-only \
+podman run -d --name gramps-dev -p 127.0.0.1:5055:5000 \
+  -e GRAMPSWEB_TREE=Dev -e GRAMPSWEB_SECRET_KEY=dev-only \
   -e GRAMPSWEB_USER_DB_URI=sqlite:////app/users/users.sqlite \
   ghcr.io/gramps-project/grampsweb:latest
-podman exec stamboom-dev-api python3 -m gramps_webapi user add --role 4 dev devpass
-# import a GEDCOM: POST it to /api/importers/ged/file with a token
+podman exec gramps-dev python3 -m gramps_webapi user add --role 4 dev devpass
 ```
 
-Then:
+Import a GEDCOM through the normal Gramps Web interface or the API, then:
 
 ```sh
 npm install
-npm run dev          # proxies /api to http://127.0.0.1:5055; set GRAMPS_API to change it
-npm run build        # static files in dist/
+npm run dev     # http://localhost:5173, forwards /api to 127.0.0.1:5055 (change with GRAMPS_API)
+npm run build   # static files in dist/
 ```
 
-## Deploy
+Built with TypeScript, [Solid](https://www.solidjs.com/) and plain WebGL2. The interesting parts
+are `src/layout.ts` (where everyone goes) and `src/tree/` (drawing).
 
-`dist/` is static. Either serve it from the same origin as the API (simplest: no CORS), or serve
-it anywhere and set `GRAMPSWEB_CORS_ORIGINS` on the API to Stamboom's address. Users can enter the
-API address on the login screen under "Server".
+## Not there yet
 
-The `Dockerfile` builds an nginx image that serves the app and proxies `/api/` to `API_UPSTREAM`
-(default `http://grampsweb:5000`).
+Gramps Web has much more than this: media browsing, maps, charts, reports, places and sources
+lists, and admin pages. None of that is here, and neither are the pages behind Gramps Web's
+password reset and registration emails. Keep the regular Gramps Web interface around if you need
+them.
 
 ## Licence
 
-AGPL-3.0, like Gramps Web.
+AGPL-3.0, the same as Gramps Web.
