@@ -7,6 +7,7 @@ import {
   children,
   fullName,
   type Graph,
+  halfSiblings,
   initials,
   lifespan,
   parents,
@@ -62,6 +63,7 @@ export default function Sheet(props: Props) {
         .filter(x => x.partner && g.people.has(x.partner)) as { union: { handle: string }; partner: string }[],
       children: children(g, h),
       siblings: siblings(g, h),
+      half: halfSiblings(g, h),
     }
   })
 
@@ -240,6 +242,14 @@ export default function Sheet(props: Props) {
           />
           <Chips label="Children" people={family().children} />
           <Chips label="Siblings" people={family().siblings} />
+          <Chips
+            label="Half-siblings"
+            people={family().half.map(x => x.handle)}
+            note={h => {
+              const via = props.graph.people.get(family().half.find(x => x.handle === h)?.via ?? '')
+              return via ? `through ${via.given.split(' ')[0] || fullName(via)}` : undefined
+            }}
+          />
         </section>
 
         <Show when={det()?.notes.length}>

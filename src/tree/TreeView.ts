@@ -15,6 +15,8 @@ const FLIGHT_MS = 1100
 const MINIMAP_W = 220
 const MINIMAP_MAX_H = 150
 const MINIMAP_MIN_H = 64
+const COMPACT_MAP_H = 150
+const COMPACT_VIEW_SHARE = 0.3
 const HINT_GLYPH = { up: '↑', down: '↓', left: '←', right: '→' } as const
 
 export type Direction = keyof typeof HINT_GLYPH
@@ -92,6 +94,7 @@ export interface CardTab {
   text: string
   title: string
   pressed?: boolean
+  kind?: string
 }
 
 export class TreeView {
@@ -129,9 +132,12 @@ export class TreeView {
   private tabEls = new Map<string, HTMLButtonElement>()
   private portals: Portal[] = []
   private portalEls = new Map<string, HTMLButtonElement>()
-  private lens: { blood: Set<string>; line: Set<string> } | null = null
+  private lens: { blood: Set<string>; line: Set<string>; kin: Set<string> } | null = null
   private lensOn = true
   private mapDrag = false
+  private mapKey = ''
+  private compactQuery = matchMedia('(max-width: 860px), (pointer: coarse)')
+  private mapGesture: { x: number; y: number; camX: number; camY: number; k: number; moved: boolean } | null = null
   private flight: { t0: number; x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; zMid: number } | null = null
   private frame = 0
   private last = 0
@@ -194,15 +200,32 @@ export class TreeView {
     this.minimap.addEventListener('pointerdown', e => {
       e.stopPropagation()
       this.minimap.setPointerCapture(e.pointerId)
+      if (this.compact()) {
+        const r = this.minimap.getBoundingClientRect()
+        this.mapGesture = { x: e.clientX, y: e.clientY, camX: this.camX.v, camY: this.camY.v, k: (this.mapTransform().k * r.width) / MINIMAP_W, moved: false }
+        return
+      }
       mapTo(e)
       this.mapDrag = true
     })
     this.minimap.addEventListener('pointermove', e => {
       e.stopPropagation()
-      if (this.mapDrag) mapTo(e)
+      const g = this.mapGesture
+      if (g) {
+        const dx = e.clientX - g.x
+        const dy = e.clientY - g.y
+        if (!g.moved && Math.hypot(dx, dy) < 5) return
+        g.moved = true
+        this.flight = null
+        this.camX.v = this.camX.to = g.camX - (dx / g.k) * this.zoom
+        this.camY.v = this.camY.to = g.camY - (dy / g.k) * this.zoom
+        this.kick()
+      } else if (this.mapDrag) mapTo(e)
     })
     const endDrag = (e: PointerEvent) => {
       e.stopPropagation()
+      if (this.mapGesture && !this.mapGesture.moved && e.type === 'pointerup') mapTo(e)
+      this.mapGesture = null
       this.mapDrag = false
     }
     this.minimap.addEventListener('pointerup', endDrag)
@@ -210,6 +233,7 @@ export class TreeView {
     this.minimap.addEventListener('click', e => e.stopPropagation())
     this.minimap.addEventListener('dblclick', e => e.stopPropagation())
     this.minimap.addEventListener('wheel', e => e.stopPropagation(), { passive: true })
+    this.compactQuery.addEventListener('change', this.onCompactChange)
 
     const gl = this.canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true, alpha: true })
     if (!gl) throw new Error('This browser does not support WebGL 2.')
@@ -268,6 +292,7 @@ export class TreeView {
     this.canvas.remove()
     this.a11y.remove()
     this.minimap.remove()
+    this.compactQuery.removeEventListener('change', this.onCompactChange)
     this.hintLayer.remove()
     this.portalLayer.remove()
     this.tabLayer.remove()
@@ -306,10 +331,7 @@ export class TreeView {
       this.bounds.minY = Math.min(this.bounds.minY, y - 60)
       this.bounds.maxY = Math.max(this.bounds.maxY, y + 60)
     }
-    const bw = Math.max(1, this.bounds.maxX - this.bounds.minX)
-    const bh = Math.max(1, this.bounds.maxY - this.bounds.minY)
-    this.mapH = Math.round(Math.min(MINIMAP_MAX_H, Math.max(MINIMAP_MIN_H, ((MINIMAP_W - 16) * bh) / bw + 16)))
-    this.minimap.style.aspectRatio = `${MINIMAP_W} / ${this.mapH}`
+    this.sizeMinimap()
     this.redrawCards()
     this.collectFamilies()
     this.famsDirty = true
@@ -743,7 +765,7 @@ export class TreeView {
           el = document.createElement('button')
           el.type = 'button'
           el.tabIndex = -1
-          el.className = `tree-tab tree-tab-${t.side}`
+          el.className = `tree-tab tree-tab-${t.side}${t.kind ? ` tree-tab-${t.kind}` : ''}`
           el.addEventListener('pointerdown', e => e.stopPropagation())
           el.addEventListener('dblclick', e => e.stopPropagation())
           this.tabLayer.append(el)
@@ -769,12 +791,35 @@ export class TreeView {
     }
   }
 
+  private compact() {
+    return this.compactQuery.matches
+  }
+
+  private sizeMinimap() {
+    const b = this.bounds
+    const bw = Math.max(1, b.maxX - b.minX)
+    const bh = Math.max(1, b.maxY - b.minY)
+    const fit = Math.round(Math.min(MINIMAP_MAX_H, Math.max(MINIMAP_MIN_H, ((MINIMAP_W - 16) * bh) / bw + 16)))
+    this.mapH = this.compact() ? COMPACT_MAP_H : fit
+    this.minimap.style.aspectRatio = `${MINIMAP_W} / ${this.mapH}`
+    this.mapDirty = true
+  }
+
+  private onCompactChange = () => {
+    this.sizeMinimap()
+    this.kick()
+  }
+
   private mapTransform() {
     const b = this.bounds
     const bw = Math.max(1, b.maxX - b.minX)
     const bh = Math.max(1, b.maxY - b.minY)
     const k = Math.min((MINIMAP_W - 16) / bw, (this.mapH - 16) / bh)
-    return { k, ox: (MINIMAP_W - bw * k) / 2 - b.minX * k, oy: (this.mapH - bh * k) / 2 - b.minY * k }
+    const local = (MINIMAP_W * COMPACT_VIEW_SHARE * this.zoom) / Math.max(1, this.w)
+    if (!this.compact() || local <= k) return { k, ox: (MINIMAP_W - bw * k) / 2 - b.minX * k, oy: (this.mapH - bh * k) / 2 - b.minY * k }
+    const cx = -this.camX.v / this.zoom
+    const cy = -this.camY.v / this.zoom
+    return { k: local, ox: MINIMAP_W / 2 - cx * local, oy: this.mapH / 2 - cy * local }
   }
 
   private drawMinimap() {
@@ -786,8 +831,10 @@ export class TreeView {
     }
     const m = this.mapTransform()
     const cache = this.mapCache
-    if (this.mapDirty || cache.width !== c.width || cache.height !== c.height) {
+    const key = `${m.k.toFixed(5)},${m.ox.toFixed(1)},${m.oy.toFixed(1)}`
+    if (this.mapDirty || key !== this.mapKey || cache.width !== c.width || cache.height !== c.height) {
       this.mapDirty = false
+      this.mapKey = key
       cache.width = c.width
       cache.height = c.height
       const cc = cache.getContext('2d')!
@@ -826,6 +873,19 @@ export class TreeView {
       ctx.arc(m.ox + focus.x.v * m.k, m.oy + focus.y.v * m.k, 4, 0, Math.PI * 2)
       ctx.fill()
     }
+    const b = this.bounds
+    const bw = Math.max(1, b.maxX - b.minX)
+    if (this.compact() && (this.w / this.zoom) * 1.2 < bw) {
+      const x0 = 8
+      const sw = MINIMAP_W - 16
+      const y = this.mapH - 9
+      ctx.fillStyle = 'rgba(111, 88, 60, 0.22)'
+      ctx.fillRect(x0, y, sw, 4)
+      const a = Math.max(0, Math.min(1, (-off.x / this.zoom - b.minX) / bw))
+      const z = Math.max(0, Math.min(1, ((w - off.x) / this.zoom - b.minX) / bw))
+      ctx.fillStyle = '#2f5d50'
+      ctx.fillRect(x0 + a * sw, y - 1, Math.max(4, (z - a) * sw), 6)
+    }
   }
 
   private buildLines(laneOnly = false) {
@@ -860,6 +920,8 @@ export class TreeView {
     }
     const blood = this.lens?.blood
     const line = this.lens?.line
+    const kin = this.lens?.kin
+    const near = (h: string) => !!blood?.has(h) || !!kin?.has(h)
     const portals: Portal[] = []
     const alpha = (n: Node) => n.op * n.vis
     const name = (h: string) => {
@@ -929,25 +991,25 @@ export class TreeView {
           continue
         }
         far.push(k)
-        const lit = parentBlood && !!blood?.has(k.n.handle)
+        const lit = parentBlood && near(k.n.handle)
         const op = Math.min(jop, alpha(k.n))
         push(k.n.x.v, k.top, k.n.x.v, k.top - 12, op, k.adopted, lit)
         polyline(elbow(jx, jy, Math.max(jy + 40, k.top - 64), k.n.x.v, k.top - 12), op * FAINT, k.adopted, lit)
         portals.push({ key: `u:${k.n.handle}:${f.handle}`, x: k.n.x.v, y: k.top - 12, text: `↑ ${ps.map(p => name(p.handle)).join(' & ')}`, target: from.handle, align: 'center', above: true, op })
       }
       if (far.length) {
-        const lit = parentBlood && far.some(k => blood?.has(k.n.handle))
+        const lit = parentBlood && far.some(k => near(k.n.handle))
         const op = Math.max(...far.map(k => Math.min(jop, alpha(k.n))))
         const cy = Math.max(...ps.map(bottom)) + 24
         push(jx, jy, jx, cy - 12, op, false, lit)
         const more = kids.length ? ' more' : ''
         const text = far.length === 1 ? `↓ ${name(far[0].n.handle)}` : `↓ ${far.length}${more} children`
-        const target = (lit ? far.find(k => blood?.has(k.n.handle)) : undefined) ?? far[0]
+        const target = (lit ? far.find(k => near(k.n.handle)) : undefined) ?? far[0]
         portals.push({ key: `d:${f.handle}`, x: jx, y: cy, text, target: target.n.handle, align: 'center', op })
       }
       if (!kids.length) continue
       const xs = [jx, ...kids.map(k => k.n.x.v)]
-      groups.push({ f, lit: k => parentBlood && !!blood?.has(k), jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
+      groups.push({ f, lit: k => parentBlood && near(k), jx, jy, jop, kids, lo: Math.min(...xs), hi: Math.max(...xs), row: Math.round(Math.min(...kids.map(k => k.top)) / 10) })
     }
     if (laneOnly) {
       groups.sort((a, b) => a.row - b.row || a.lo - b.lo)

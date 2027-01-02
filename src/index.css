@@ -1507,6 +1507,16 @@ button.link {
   color: var(--green-ink);
 }
 
+.tree-tab-kin {
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border-style: dashed;
+  border-top: 0;
+}
+
 .tree-tab-above {
   border-top: 1px dashed var(--line);
   border-bottom: 0;

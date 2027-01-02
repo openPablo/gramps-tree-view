@@ -8,7 +8,7 @@ import Sheet from './components/Sheet'
 import { details, forgetDetails } from './details'
 import { createFamilies } from './families'
 import { forgetPlaces } from './edit'
-import { children, fullName, type Graph, loadGraph, parents, rowMates } from './graph'
+import { children, fullName, type Graph, halfSiblings, loadGraph, parents, rowMates } from './graph'
 import { type Point, treeLayout } from './layout'
 import { type CardTab, type Direction, TreeView } from './tree/TreeView'
 
@@ -298,7 +298,7 @@ export default function App() {
       if (!g || !f || !layout || !host) return
       if (!view) {
         try {
-          view = new TreeView(host, { onSelect: go, onHover: h => void details(h).catch(() => undefined) })
+          view = new TreeView(host, { onSelect: go, onHover: h => void details(h).catch(() => undefined), onTab: t => go(t.handle) })
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e))
           return
@@ -308,9 +308,26 @@ export default function App() {
         shownGraph = g
         view.setGraph(g, layout)
       }
+      view.setTabs(kinTabs(g, f))
       view.setFocus(f)
     },
   )
+
+  const kinTabs = (g: Graph, f: string): CardTab[] => {
+    const me = g.people.get(f)
+    return halfSiblings(g, f).map(({ handle, via }) => {
+      const p = g.people.get(handle)!
+      const rel = p.sex === 'F' ? 'half-sister' : p.sex === 'M' ? 'half-brother' : 'half-sibling'
+      const parent = g.people.get(via)
+      return {
+        handle,
+        side: 'below',
+        kind: 'kin',
+        text: `½ ${rel}`,
+        title: `${rel[0].toUpperCase()}${rel.slice(1)} of ${me ? fullName(me) : ''}${parent ? `, through ${fullName(parent)}` : ''}`,
+      }
+    })
+  }
 
   const onTab = (t: CardTab) => {
     if (t.side === 'below') fam.toggle(t.handle)

@@ -209,6 +209,27 @@ export function siblings(g: Graph, handle: string): string[] {
   return fam ? fam.children.map(c => c.ref).filter(h => h !== handle && g.people.has(h)) : []
 }
 
+export function halfSiblings(g: Graph, handle: string): { handle: string; via: string }[] {
+  const p = g.people.get(handle)
+  if (!p) return []
+  const own = new Set(p.parentFamilies)
+  const full = new Set(siblings(g, handle))
+  const out = new Map<string, string>()
+  for (const fh of p.parentFamilies) {
+    const f = g.families.get(fh)
+    for (const par of f ? [f.father, f.mother] : []) {
+      if (!par) continue
+      for (const u of unions(g, par)) {
+        if (own.has(u.handle)) continue
+        for (const c of u.children) {
+          if (c.ref !== handle && !full.has(c.ref) && !out.has(c.ref) && g.people.has(c.ref)) out.set(c.ref, par)
+        }
+      }
+    }
+  }
+  return [...out].map(([handle, via]) => ({ handle, via }))
+}
+
 export function siblingOrder(g: Graph, handle: string): string[] {
   const p = g.people.get(handle)
   const fam = p && g.families.get(p.parentFamilies[0])
@@ -278,7 +299,8 @@ export function bloodline(g: Graph, handle: string) {
       }
     }
   }
-  const line = new Set(blood)
+  const kin = new Set([...siblings(g, handle), ...halfSiblings(g, handle).map(h => h.handle)])
+  const line = new Set([...blood, ...kin])
   for (const h of blood) for (const p of partners(g, h)) line.add(p)
-  return { blood, line }
+  return { blood, line, kin }
 }
